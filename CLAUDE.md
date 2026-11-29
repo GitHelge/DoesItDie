@@ -135,7 +135,8 @@ Consequences for the design:
    may only have 1 target Rooted at a time"), so once it breaks the later ticks never land. Reading the aura
    errors, and the break chance needs the hit size and max health, both secret in combat, so a tick that just
    passed its window while the mob was on screen removes it (`BREAK` in the log). A gap of a whole tick is time
-   the mob wasn't being watched and doesn't. Unverified in-game.
+   the mob wasn't being watched and doesn't. Verified in-game (druid, 2026-11-29): after the root breaks, its
+   damage leaves the marker.
    **Hidden amounts** (issue #26): when a hit's amount is secret but its school isn't, it's matched on school and
    timing alone (`onHiddenAmountHit`): it counts as a tick and keeps the rhythm, but teaches no size, so the
    estimate stays on the learned or description tick. A resisted DoT still gets no ticks and is dropped.
@@ -231,7 +232,8 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
 ## Status
 
 Verified in-game: Hunter (Serpent Sting, early version), low-level Warlock (Immolate, Corruption), Druid
-(Rip with counted combo points, Moonfire, misses). Every Forever damage tooltip for all classes goes through
+(Rip with counted combo points, Moonfire, misses, Entangling Roots clearing after the root breaks, 2026-11-29).
+Every Forever damage tooltip for all classes goes through
 `test_spellbook.py`: 24 are tracked as DoTs, plus Immolation Trap (unverified in-game: tick interval and
 whether its first tick lands one interval after springing are assumed from Classic), 12 deliberately ignored.
 
@@ -261,7 +263,8 @@ Known limitations:
   isn't tracked; its tick behavior is unverified.
 - Healing on the target isn't accounted for (by design).
 - Entangling Roots stays on the marker until a tick that could have been seen doesn't arrive, up to one tick
-  (3 seconds) after the root breaks. A hit too small to break it leaves the marker up. Unverified in-game.
+  (3 seconds) after the root breaks. A hit too small to break it leaves the marker up. The break itself was
+  verified in-game (druid, 2026-11-29).
 
 ## Ideas / next steps
 

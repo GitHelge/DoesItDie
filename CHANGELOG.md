@@ -1,5 +1,9 @@
 # DoesItDie
 
+## Unreleased
+
+- **Druids: Entangling Roots leaves the marker when the root breaks.** The root and its damage are the same effect, so a break stops the rest of the ticks, but the marker kept counting them until the spell would have ended. It now clears when the next tick doesn't land, within about 3 seconds. A Roots tick still keeps it up.
+
 ## v0.11.0
 
 **Restart the game fully after updating** (not just /reload): this version adds a new file.
