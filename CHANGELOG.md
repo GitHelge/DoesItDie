@@ -1,5 +1,11 @@
 # DoesItDie
 
+## v0.11.0
+
+**Restart the game fully after updating** (not just /reload): this version adds a new file.
+
+- **Procs and poisons (experimental, off by default)** (issue #49): tick "Procs and poisons" on the Marker tab to see DoTs you don't cast yourself: Deadly Poison (with its stacks), Explosive Trap, Flamestrike's burn and Devouring Plague spread by Devouring Contagion. Forever hides these from addons, so the game's own aura display draws each one as a strip after the marker on the target frame and nameplates, draining with its real time left, with the kill icon at its end when it finishes the mob. The kill icon on the portrait and the remaining-damage number can't count them. Sizes come from the spell's tooltip (English clients only), so they don't learn from your hits the way the marker does. Rogues: it starts after your first coating. Not yet tried in-game with these spells, so reports are very welcome. `/did procs` says what's being drawn, and `/did procs test` draws one of your own DoTs this way (counted twice) so any class can see how it looks. Thanks to Ironship for the idea.
+
 ## v0.10.1
 
 - **The marker and kill icon show on the target frame again.** In v0.10.0 they could end up drawn underneath Blizzard's target frame, so for many players nothing showed (or only sometimes). They're back where v0.9.4 put them, and hide while the world map is open so they don't cover it. Same for the focus frame. Thanks to stoned301 and Slator for the reports.

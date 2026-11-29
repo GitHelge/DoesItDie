@@ -193,6 +193,8 @@ local DEFAULTS = {
     -- Party DoTs (Party.lua): share DoT estimates with party members who also have it on (open world only)
     partyDots = false,
     partyDotColor = "green",
+    -- Procs and poisons (Procs.lua): drawn from their auras by Blizzard's aura container (experimental)
+    nativeProcs = false,
 }
 
 -- "Wait for first tick": whether a DoT counts toward the marker before its first tick has landed.
@@ -2040,9 +2042,9 @@ SLASH_DOESITDIE1 = "/did"
 SLASH_DOESITDIE2 = "/doesitdie"
 SlashCmdList.DOESITDIE = function(msg)
     local cmd = strlower(strtrim(msg or ""))
-    local native = cmd:match("^native%s*(.*)$")
-    if native and ns.nativeProbe then
-        ns.nativeProbe.command(native)
+    local procsArg = cmd:match("^procs%s*(.*)$")
+    if procsArg and ns.procs then
+        ns.procs.command(procsArg)
     elseif cmd == "" or cmd == "options" or cmd == "config" then
         ns.openOptions()
     elseif cmd == "line" then
@@ -2077,7 +2079,7 @@ SlashCmdList.DOESITDIE = function(msg)
             "/did debug - toggle echoing the trace log (casts, ticks, estimates) to chat",
             "/did ticks - show learned tick sizes",
             "/did reset - forget learned tick sizes",
-            "/did native - test probe for Blizzard's aura frames (issue #49), logged",
+            "/did procs - procs and poisons: what's drawn (/did procs test draws one of your own DoTs that way)",
         }) do print(T(line)) end
     end
 end

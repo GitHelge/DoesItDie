@@ -954,6 +954,10 @@ local function buildTabs()
         .. "paused in dungeons and boss fights." })
     marker:choice("partyDotColor", "Party DoT color", lists.colors,
         { enabledIf = function(s) return s.partyDots end, tooltip = "Party members' DoTs, in every DoT color mode." })
+    marker:checkbox("nativeProcs", "Procs and poisons (experimental)", { tooltip = "Draws DoTs you don't cast "
+        .. "yourself from their real debuff, after the marker: Deadly Poison, Explosive Trap, Flamestrike's burn and "
+        .. "spread Devouring Plague. A kill icon shows at their end when they finish the target. The portrait's "
+        .. "kill icon and the number don't count them. English clients only." })
 
     local effects = addTab("Effects")
     effects:checkbox("smoothMotion", "Smooth motion",
