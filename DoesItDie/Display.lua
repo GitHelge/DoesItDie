@@ -1081,6 +1081,11 @@ ns.display = {
     -- The target changed: its damage is traced again from the start.
     forgetTracedDamage = function() lastTracedDamage = nil end,
     hasHealthBar = function() return healthBar ~= nil end,
+    -- Procs.lua: the bar the marker is attached to (nil if none), the marker's layer, and whether the world map
+    -- covers it.
+    healthBar = function() return healthBar end,
+    layer = function() return lastStrata, lastLevel end,
+    coveredByWorldMap = coveredByWorldMap,
     -- For Execute.lua: what the kill icon is centered on, the frame whose visibility the display follows, and
     -- whether that's the options window's mock target frame.
     killIconAnchor = function() return skullAnchor, visibilityFrame, previewHost ~= nil end,

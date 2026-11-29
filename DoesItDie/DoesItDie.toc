@@ -24,4 +24,5 @@ Nameplates.lua
 Focus.lua
 Execute.lua
 Party.lua
+Procs.lua
 API.lua

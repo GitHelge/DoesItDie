@@ -1615,6 +1615,88 @@ end""")(G.frames), True)
 G.targetGuid = None
 
 
+# Procs and poisons (Procs.lua, issue #49) with a fake aura container whose slots call their initializeFrame at
+# once, as the client does. A mage with Flamestrike, then /did procs test.
+lua.execute("""
+C_XMLUtil = { GetTemplateInfo = function() return {} end }
+Enum.StatusBarTimerDirection = { RemainingTime = 1 }
+local realCreateFrame = CreateFrame
+function CreateFrame(kind, name, parent, template)
+    local f = realCreateFrame(kind, name, parent, template)
+    if kind == "AuraContainer" then
+        f.AddAuraSlot = function(self, slotName, filter, options)
+            if not options.candidateFilters then error("candidateFilters required") end
+            options.initializeFrame(FakeMock("Button", self))
+        end
+    end
+    return f
+end
+playerClass = "MAGE"
+function UnitClass() return "Mage", playerClass end
+function IsPlayerSpell(id) return id == 8422 or id == 133 end
+local name, desc = C_Spell.GetSpellName, C_Spell.GetSpellDescription
+C_Spell.GetSpellDescription = function(id)
+    if id == 8422 then return "Calls down a pillar of fire, burning all enemies within the area for 155 to 188 Fire damage and an additional 1,032 Fire damage over 8 sec." end
+    if id == 133 then return "Hurls a fiery ball that causes 31 to 45 Fire damage and an additional 2 Fire damage over 4 sec." end
+    return desc(id)
+end
+realGetNamePlate = C_NamePlate.GetNamePlateForUnit
+C_NamePlate.GetNamePlateForUnit = function(unit) return realGetNamePlate(unit == "target" and "nameplate1" or unit) end
+""")
+
+
+def procs_log():
+    return [str(line) for line in G.DoesItDieDB.log.values() if "PROCS" in str(line)]
+
+
+parse = ns.procs.parseDotPart
+for text, want in [
+    ("Each strike has a 30% chance of poisoning the enemy for 24 Nature damage over 12 sec. Stacks up to 5 times.", 24),
+    ("Place a fire trap that explodes when an enemy approaches, causing 100 to 130 Fire damage and burning all "
+     "enemies for 330 additional Fire damage over 20 sec to all within 10 yards.", 330),
+    ("Calls down a pillar of fire, burning all enemies within the area for 266 to 323 Fire damage and an "
+     "additional 332 Fire damage over 8 sec.", 332),
+    ("Afflicts the target with a disease that causes 848 Shadow damage over 24 sec.", 848),
+    ("for 1,002 Nature damage over 12 sec.", 1002),
+    ("Heals the target for 300 over 12 sec.", None),
+]:
+    check(f"  parseDotPart reads {want}", parse(text), want)
+
+G.targetGuid = "Creature-0-1-2-3-3099-000001"
+step("option off: nothing drawn", lambda: H.update(0.3))
+check("  no setup logged", any("set up" in l for l in procs_log()), False)
+G.DoesItDieDB.nativeProcs = True
+step("option on: Flamestrike drawn", lambda: (H.update(0.3), H.fire("PLAYER_TARGET_CHANGED"), H.update(1.1),
+                                             H.update(0.3)))
+check("  drawing logged", any("drawing flamestrike" in l for l in procs_log()), True)
+check("  target set up", any("target set up" in l and "flamestrike ok" in l for l in procs_log()), True)
+check("  size read from the highest rank", any("flamestrike: 1032 damage" in l for l in procs_log()), True)
+setups = sum("target set up" in l for l in procs_log())
+G.DoesItDieDB.fillTexture = "flat"
+step("a marker look setting changes", lambda: (H.update(1.1), H.update(0.3)))
+check("  strips made again in the new look", sum("target set up" in l for l in procs_log()) > setups, True)
+step("/did procs test", lambda: (G.SlashCmdList.DOESITDIE("procs test"), H.update(0.3), H.update(1.1)))
+check("  test spec drawn after Flamestrike", any("drawing flamestrike,test" in l for l in procs_log()), True)
+check("  test size from Fireball", any("test: 2 damage" in l for l in procs_log()), True)
+step("/did procs", lambda: G.SlashCmdList.DOESITDIE("procs"))
+check("  status names both", "flamestrike (1032), test (2)" in chat_text(), True)
+step("target and plates come and go", lambda: (H.fire("NAME_PLATE_UNIT_ADDED", "nameplate1"),
+                                               H.fire("PLAYER_TARGET_CHANGED"), H.update(0.3),
+                                               H.fire("NAME_PLATE_UNIT_REMOVED", "nameplate1"), H.update(0.3)))
+step("/did procs test off, option off", lambda: (G.SlashCmdList.DOESITDIE("procs test"), H.update(0.3)))
+G.DoesItDieDB.nativeProcs = False
+step("option off again", lambda: H.update(0.3))
+check("  no errors logged", [l for l in procs_log() if "failed" in l], [])
+check("Marker tab has the procs row", lua.eval("""function(frames)
+    for _, f in ipairs(frames) do
+        if f.text == "Procs and poisons (experimental)" then return true end
+    end
+    return false
+end""")(G.frames), True)
+lua.execute("C_NamePlate.GetNamePlateForUnit = realGetNamePlate")
+G.targetGuid = None
+
+
 def lua_quote(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 

@@ -34,7 +34,7 @@ def chunk(start_marker, end_marker):
 HARNESS = LOCALE_PRELUDE + """
 now = 100
 log = {}
-db = { ticks = {}, waitFirstTick = "off", estimateDuringCast = true }
+db = { ticks = {}, immune = {}, waitFirstTick = "off", estimateDuringCast = true }
 local dotsByTarget = {}
 -- A stand-in for the client's secret values (issue #26: hit amounts in combat).
 SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
@@ -107,6 +107,7 @@ local api = {}
 function api.reset(waitMode, estimateDuringCast)
     for k in pairs(dotsByTarget) do dotsByTarget[k] = nil end
     for k in pairs(db.ticks) do db.ticks[k] = nil end
+    for k in pairs(db.immune) do db.immune[k] = nil end
     if takeCombatTally then takeCombatTally() end
     db.tickWeights, db.overThousandChecked = nil, nil
     db.waitFirstTick = waitMode or "off"
@@ -478,6 +479,32 @@ sim.reset(); sim.learn(7, 3); sim.cast(7); sim.advance(3.7)
 check("Serpent Sting in flight: no tick lost before the first one lands", sim.marker(), "15 dmg from 1 DoT(s)")
 sim.advance(3.5); sim.advance(3.0)
 check("  never ticks at all: still dropped", "DROP Serpent Sting" in sim.log(), True)
+
+# Issue #62: Serpent Sting on a Harvest Watcher (NPC 114) never lands and no IMMUNE comes. After two such drops on
+# that creature type, the next sting waits for its first tick there; another creature type still shows at once.
+watcher = "Creature-0-11338-0-6909624-114-30A18C758A"
+def sting_never_ticks(guid):
+    sim.target(guid); sim.cast(7); sim.advance(3.7); sim.advance(3.5); sim.advance(3.0)
+sim.reset(); sim.learn(7, 3)
+sting_never_ticks(watcher)
+check("Immune mob, first drop: counted", "IMMUNE 114:Serpent Sting: 1 of 2" in sim.log(), True)
+sting_never_ticks("Creature-0-11338-0-6909624-114-30A18C7FFF")
+check("  second drop on another Harvest Watcher: counted", "IMMUNE 114:Serpent Sting: 2 of 2" in sim.log(), True)
+sim.target("Creature-0-11338-0-6909624-114-30A18C8000"); sim.cast(7)
+check("  third Harvest Watcher: nothing shown", sim.marker(), "0 dmg from 0 DoT(s)")
+check("  logged as waiting", "IMMUNE? Serpent Sting" in sim.log(), True)
+sim.advance(3.7); sim.hit(3, 8)
+check("  it ticks after all: shown", sim.marker(), "12 dmg from 1 DoT(s)")
+check("  and forgotten", "IMMUNE forgotten: 114:Serpent Sting" in sim.log(), True)
+sim.advance(15); sim.target("Creature-0-11338-0-6909624-114-30A18C8001"); sim.cast(7)
+check("  next Harvest Watcher: shown at once again", sim.marker(), "15 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(7, 3)
+sting_never_ticks(watcher); sting_never_ticks(watcher)
+sim.target("Creature-0-11338-0-6909624-115-30A18C9000"); sim.cast(7)
+check("  another creature type: shown at once", sim.marker(), "15 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(7, 3)
+sting_never_ticks("mob"); sting_never_ticks("mob")
+check("  a mob without a creature GUID (plate key, secret): nothing remembered", "IMMUNE " in sim.log(), False)
 
 sim.reset(); sim.learn(1, 10); sim.cast(1); sim.advance(3.8); sim.hit(10, 32)
 check("Corruption (no travel): a tick 0.8s late still doesn't count", "TICK Corruption" in sim.log(), False)

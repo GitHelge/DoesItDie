@@ -20,6 +20,11 @@ local DEFAULT_TICK_INTERVAL = 3
 local TICK_MATCH_WINDOW = 0.45
 local TICK_MATCH_WINDOW_ANCHORED = 0.25
 local MISSED_TICKS_BEFORE_DROP = 2  -- a DoT that never ticks was resisted/immune
+-- Immune mobs (issue #62): Forever doesn't always report IMMUNE (Serpent Sting on a Harvest Watcher showed for ~8s,
+-- then "never ticked"). After this many such drops of one spell on one creature type (the NPC ID in its GUID, so
+-- open world only), that spell waits for its first tick on that type: nothing shows unless it lands. A tick
+-- forgets it again. Two, so a mob that died before the first tick doesn't mark its type.
+local IMMUNE_DROPS = 2
 -- Projectile DoTs start when the projectile lands, not on the cast event: Serpent Sting's first tick came
 -- 3.6-3.9s after the cast instead of 3s (log 253548.7, 12 casts). Their first tick may be this much later.
 local PROJECTILE_TRAVEL = 1.5
@@ -193,6 +198,8 @@ local DEFAULTS = {
     -- Party DoTs (Party.lua): share DoT estimates with party members who also have it on (open world only)
     partyDots = false,
     partyDotColor = "green",
+    -- Procs and poisons (Procs.lua): drawn from their auras by Blizzard's aura container (experimental)
+    nativeProcs = false,
 }
 
 -- "Wait for first tick": whether a DoT counts toward the marker before its first tick has landed.
@@ -874,6 +881,22 @@ local function comboPointsForCast()
     return points, source
 end
 
+-- "<NPC ID>:<spell>" for a DoT on a mob keyed by a readable creature GUID; nil for plate keys and players.
+local function immuneKeyFor(key, name)
+    if type(key) ~= "string" or not name then return nil end
+    local npc = key:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-") or key:match("^Vehicle%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+    return npc and (npc .. ":" .. name) or nil
+end
+
+-- The DoT's first tick landed: its creature type isn't immune to it after all.
+local function forgetImmune(dot)
+    local ik = dot.immuneKey
+    if ik and db.immune and db.immune[ik] then
+        db.immune[ik] = nil
+        trace("IMMUNE forgotten: " .. ik .. " took a tick")
+    end
+end
+
 -- A DoT as it stands the moment it's applied, before any tick.
 local function newDot(spellID, tickKey, name, total, school, duration, statedInterval, now)
     local interval = statedInterval or KNOWN_TICK_INTERVALS[name] or DEFAULT_TICK_INTERVAL
@@ -1006,6 +1029,12 @@ local function onPlayerCast(spellID, castGUID)
     if stacking and stacking.class and select(2, UnitClass("player")) ~= stacking.class then stacking = nil end
     if previous and stacking then stackOnto(dot, previous, stacking.cap) end
     dotsByTarget[key][name] = dot
+    dot.immuneKey = immuneKeyFor(key, name)
+    if dot.immuneKey and dot.ticksSeen == 0 and (db.immune[dot.immuneKey] or 0) >= IMMUNE_DROPS then
+        dot.doubtful = true -- waits for its first tick (isWaiting)
+        trace(string.format("IMMUNE? %s never ticked on this creature type before (%s): waiting for its first tick",
+            name, dot.immuneKey))
+    end
     lastDotCast = { key = key, name = name, dot = dot, previous = previous, at = now,
         comboRead = isFinisher and comboSource == "read" and comboPoints or nil,
         builderRead = awarded and pointsBefore or nil, awarded = awarded }
@@ -1225,6 +1254,7 @@ end
 -- Counts a hit as the DoT's tick in slot `index`. Returns the tick's number (1 = first) and shape factor.
 local function recordTick(dot, amount, isCrit, index, now)
     local factor = tickShape(dot, tickNumberAt(dot, now))
+    if dot.ticksSeen == 0 then forgetImmune(dot) end
     dot.ticksSeen = dot.ticksSeen + 1
     dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = amount, factor, isCrit
     dot.offBeatCandidate = nil
@@ -1424,6 +1454,7 @@ local function onHiddenAmountHit(key, unit, school)
         return
     end
     local wasWaiting = isWaiting(best)
+    if best.ticksSeen == 0 then forgetImmune(best) end
     best.ticksSeen = best.ticksSeen + 1
     best.lastTickAmount, best.lastTickShape, best.lastTickCrit = 0, tickShape(best, tickNumberAt(best, now)), false
     best.offBeatCandidate = nil
@@ -1640,6 +1671,12 @@ local function housekeep(now)
             elseif dot.ticksSeen == 0 and dot.missed >= MISSED_TICKS_BEFORE_DROP then
                 dots[name] = nil
                 trace("DROP " .. name .. " never ticked (resisted or immune?)")
+                -- No avoid came for it: count it toward its creature type being immune.
+                local ik = dot.immuneKey
+                if ik and not dot.avoided then
+                    db.immune[ik] = (db.immune[ik] or 0) + 1
+                    trace(string.format("IMMUNE %s: %d of %d drops", ik, db.immune[ik], IMMUNE_DROPS))
+                end
             end
         end
         if next(dots) == nil then dotsByTarget[key] = nil end
@@ -1756,6 +1793,7 @@ function ns.resetLearnedTicks()
     wipe(db.ticks)
     if db.tickWeights then wipe(db.tickWeights) end
     if ns.forgetExecuteLearning then ns.forgetExecuteLearning() end
+    if db.immune then wipe(db.immune) end
     dropSnapshots()
     print(T("Learned tick sizes cleared."))
 end
@@ -1875,6 +1913,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
         db.ticks = db.ticks or {}
         db.overThousandChecked = db.overThousandChecked or {} -- see forgetPreFixLearning
+        db.immune = db.immune or {} -- see IMMUNE_DROPS
         db.log = db.log or {}
         applyDefaults()
         ns.db = db
@@ -2040,7 +2079,10 @@ SLASH_DOESITDIE1 = "/did"
 SLASH_DOESITDIE2 = "/doesitdie"
 SlashCmdList.DOESITDIE = function(msg)
     local cmd = strlower(strtrim(msg or ""))
-    if cmd == "" or cmd == "options" or cmd == "config" then
+    local procsArg = cmd:match("^procs%s*(.*)$")
+    if procsArg and ns.procs then
+        ns.procs.command(procsArg)
+    elseif cmd == "" or cmd == "options" or cmd == "config" then
         ns.openOptions()
     elseif cmd == "line" then
         db.showMarkers = not db.showMarkers
@@ -2074,6 +2116,7 @@ SlashCmdList.DOESITDIE = function(msg)
             "/did debug - toggle echoing the trace log (casts, ticks, estimates) to chat",
             "/did ticks - show learned tick sizes",
             "/did reset - forget learned tick sizes",
+            "/did procs - procs and poisons: what's drawn (/did procs test draws one of your own DoTs that way)",
         }) do print(T(line)) end
     end
 end
