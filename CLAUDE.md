@@ -126,6 +126,10 @@ Consequences for the design:
    out attack/spell power). A DoT that never ticks is dropped after two missed ticks, but only ticks that could have been
    seen count: `UNIT_COMBAT` only covers the target, focus and visible nameplates, so a mob you tabbed away from
    keeps its DoTs until they expire.
+   **Immune mobs** (issue #62): Forever doesn't always report IMMUNE (Serpent Sting on a Harvest Watcher showed ~8 s,
+   then "never ticked"). Each such drop without an avoid is counted per creature type and spell (`db.immune`,
+   `"<NPC ID>:<spell>"` from the GUID, so open world only); after `IMMUNE_DROPS` (2) that spell waits for its first
+   tick on that type (`doubtful`), and a first tick forgets it. `/did reset` clears it. Unverified in-game.
    **Hidden amounts** (issue #26): when a hit's amount is secret but its school isn't, it's matched on school and
    timing alone (`onHiddenAmountHit`): it counts as a tick and keeps the rhythm, but teaches no size, so the
    estimate stays on the learned or description tick. A resisted DoT still gets no ticks and is dropped.
