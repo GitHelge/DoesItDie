@@ -44,7 +44,11 @@ function GetTime() return now end
 -- The target and the mobs behind visible nameplates (unit -> mob key).
 local targetKey, plates = "mob", {}
 local function unitKey(unit) if unit == "target" then return targetKey end return plates[unit] end
-function UnitExists(unit) return unitKey(unit) ~= nil end
+local petTargetSecret = false
+function UnitExists(unit)
+    if unit == "pettarget" and petTargetSecret then return true end
+    return unitKey(unit) ~= nil
+end
 -- A unit's name is its mob key, unless given one (two mobs with the same name).
 local names = {}
 function UnitName(unit) return names[unit] or unitKey(unit) end
@@ -88,30 +92,40 @@ local SPELLS = {
     [19] = { "Feuerbrand", "Verbrennt den Gegner und fügt ihm 11 Feuerschaden sowie im Verlauf von 15 Sek. insgesamt 20 zusätzlichen Feuerschaden zu." },
     [20] = { "Lacerate", "Lacerates the enemy target, making them bleed for 20 damage over 15 sec plus 10% weapon damage per existing application of Lacerate on the target. This effect stacks up to 5 times on the same target." },
     [21] = { "Lacerate", "Wounds the target causing them to bleed for 406 damage over 21 sec." },
+    -- Over 999 (Forever's tooltips include spell power): v0.9.4 read these as 2, 200 and 50.
+    [22] = { "Bane of Agony", "Afflicts the target with agony, causing 1,002 Shadow damage over 24 sec.  This damage is dealt slowly at first, and builds up as the Bane reaches its full duration." },
+    [23] = { "Rip", "Finishing move that causes damage over time. 1 point : 420 damage over 12 sec. 5 points: 1,200 damage over 12 sec." },
+    [24] = { "Immolate", "Burns the enemy for 1,050 Fire damage and then an additional 400 Fire damage over 15 sec." },
+    [25] = { "Scorpid Poison", "Stings an enemy for 10 Nature damage over 10 sec. Effect can stack up to 5 times." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
 """ + chunk("local UPDATE_INTERVAL", "-- User options") + chunk(
-    "local function schoolFromWords", "---------------------------------------------------------------------------\n-- Settings") + """
+    "local function schoolFromWords", "---------------------------------------------------------------------------\n-- Settings") + chunk(
+    "local function onPetCast", "local petCastFrame") + """
 local api = {}
 function api.reset(waitMode, estimateDuringCast)
     for k in pairs(dotsByTarget) do dotsByTarget[k] = nil end
     for k in pairs(db.ticks) do db.ticks[k] = nil end
     if takeCombatTally then takeCombatTally() end
-    db.tickWeights = nil
+    db.tickWeights, db.overThousandChecked = nil, nil
     db.waitFirstTick = waitMode or "off"
     lastBuilder, lastDotCast, lastOutcome, armedTrap, comboCheck, builderAtSend = nil, nil, nil, nil, nil, nil
+    trapPreview = nil
     for k in pairs(sentTargets) do sentTargets[k] = nil end
     db.estimateDuringCast = estimateDuringCast ~= false
     if dropCastInProgress then dropCastInProgress("reset") end
     resetComboCount()
     targetKey, plates, names, attackable, deadUnits, comboReading = "mob", {}, {}, {}, {}, nil
+    petTargetSecret = false
     mouseoverCast.enabled, mouseoverCast.key, mouseoverCast.held = false, "NONE", false
     ComboFrame = nil
     playerClass = "DRUID"
     log = {}
 end
 function api.learn(spellID, perTick) db.ticks[spellID] = perTick end
+-- The one-time forgetting of sizes learned before the over-999 fix (forgetPreFixLearning): on, as after ADDON_LOADED.
+function api.overThousandCheck() db.overThousandChecked = {} end
 function api.learned(spellID) return db.ticks[spellID] end
 -- Pressing the button (UNIT_SPELLCAST_SENT, which names the cast's target) and the server confirming it
 -- (UNIT_SPELLCAST_SUCCEEDED).
@@ -135,6 +149,8 @@ function api.ended(event, spellID, guid) if onCastEnded then onCastEnded(event, 
 function api.targetChanged() if dropCastInProgress then dropCastInProgress("target changed") end end
 function api.target(key) targetKey = key; resetComboCount() end
 function api.plate(unit, key) plates[unit] = key end
+-- UNIT_AURA on the target: some aura changed (which one is unreadable).
+function api.aura() startTrapPreview() end
 -- Hits and avoids on the target, or on another unit (e.g. a nameplate).
 function api.hit(amount, school, flag, unit) return onUnitCombat(unit or "target", "WOUND", flag or "", amount, school or 1) end
 function api.avoid(action, school, unit) onUnitCombat(unit or "target", action, "", 0, school or 1) end
@@ -188,6 +204,18 @@ function api.provisional()
     return false
 end
 function api.log() return table.concat(log, "\\n") end
+-- A pet cast (UNIT_SPELLCAST_SUCCEEDED for "pet") on the mob behind "pettarget"; nil key: none readable.
+function api.petTarget(key) plates.pettarget = key; petTargetSecret = false end
+function api.petTargetUnreadable() plates.pettarget = nil; petTargetSecret = true end
+function api.petCast(id, name, desc)
+    if not name then local ok, n, d = pcall(spellNameAndDescription, id); name, desc = (ok and n or nil), (ok and d or nil) end
+    onPetCast(id, true, name, desc)
+end
+function api.petStacks()
+    local dots = dotsByTarget["mob"]
+    local dot = dots and dots["Scorpid Poison"]
+    return dot and (dot.stacks or 1) or 0
+end
 return api
 """
 
@@ -644,6 +672,25 @@ check("With a learned size, a hit far off it isn't the trap", sim.marker(), "0 d
 sim.advance(1); sim.hit(205, 4)
 check("  one close to it is", sim.marker(), "820 dmg from 1 DoT(s)")
 
+# Player feedback (hunter, carrion bird): a phantom Immolation Trap marker (690 here) came and went on the mob being
+# fought, before and after Serpent Sting, minutes after the trap was placed. Any aura change on the target (the pet's
+# Demoralizing Screech debuff every 10s, Serpent Sting, Hunter's Mark) started the trap's aura preview, and a trap
+# that never sprang stayed armed past its minute.
+sim.reset(); sim.cast(14); sim.advance(5); sim.aura()
+check("Trap placed, an aura on the target 5s later: previewed as the trap firing", sim.marker(), "690 dmg from 1 DoT(s)")
+sim.reset(); sim.cast(14); sim.advance(211); sim.aura()
+check("  211s later (the trap only exists for 1 min): not the trap", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.reset(); sim.cast(14); sim.advance(10); sim.aura(); sim.advance(5)
+check("A preview with no first tick on its schedule is dropped", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.advance(5); sim.aura()
+check("  the next aura on that same mob (the screech again): no new preview", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.target("other"); sim.aura()
+check("  an aura on another mob still previews", sim.marker(), "690 dmg from 1 DoT(s)")
+sim.reset(); sim.cast(14); sim.advance(10); sim.aura(); sim.advance(5); sim.advance(5); sim.hit(138, 4)
+check("  the trap's own first tick on the first mob still starts it", sim.marker(), "552 dmg from 1 DoT(s)")
+sim.reset(); sim.cast(14); sim.advance(10); sim.aura(); sim.advance(5); sim.cast(14); sim.advance(5); sim.aura()
+check("  a new trap may preview on that mob again", sim.marker(), "690 dmg from 1 DoT(s)")
+
 # PR #14 (Ironship). Two DoTs of one school ticking for the same amount in the same instant: two hits from one
 # token, not a copy. Previously the second was dropped as a duplicate and its DoT as "never ticked".
 def ticks(name):
@@ -964,6 +1011,37 @@ at(5.95); sim.cast(20)                     # stack 2 cast before nominal 6.0
 at(6.10); sim.hiddenHit(1)                 # white hit right after 6.0 must NOT double-count slot 6.0
 check("Lacerate stacked right after early tick: white hit doesn't double-count the tick", ticks("Lacerate"), 2)
 check("  next tick is 9.0, 5 ticks left at 2 stacks (40 dmg, not 48)", sim.marker(), "40 dmg from 1 DoT(s)")
+
+# Sizes learned while "1,002" read as 2 (up to v0.9.4) are forgotten once, at the first cast whose tooltip reads 1000+.
+sim.reset(); sim.overThousandCheck(); sim.learn(22, 7.5); sim.learn(6, 3); sim.cast(22)
+check("Over 999: Agony's old learned size is forgotten at its first cast", sim.learned(22), None)
+check("  and other spells keep theirs", sim.learned(6), 3)
+sim.learn(22, 85); sim.cast(22)
+check("  only once: a size learned since stays", sim.learned(22), 85)
+sim.reset(); sim.overThousandCheck(); sim.learn("23x1", 30); sim.learn("23x5", 4); sim.learn(23, 1); sim.learn(2, 13)
+sim.comboAPI(1); sim.cast(23)
+check("Over 999: a finisher at 1 point (420) keeps its sizes", (sim.learned("23x1"), sim.learned("23x5")), (30, 4))
+sim.comboAPI(5); sim.cast(23)
+check("  at 5 points (1,200) every point count's size is forgotten", (sim.learned("23x1"), sim.learned("23x5"), sim.learned(23)), (None, None, None))
+check("  and other spells keep theirs", sim.learned(2), 13)
+sim.reset(); sim.overThousandCheck(); sim.learn(24, 20); sim.cast(24)
+check("Over 999: an upfront hit over 999 (Immolate, 400 DoT) forgets too", sim.learned(24), None)
+sim.reset(); sim.learn(22, 7.5); sim.cast(22)
+check("Over 999: nothing forgotten without the check table (no ADDON_LOADED yet)", sim.learned(22), 7.5)
+
+# 4. Pet DoTs (Scorpid Poison): applications stack on the mob the pet is on, capped, and a refresh at the cap adds none.
+sim.reset(); sim.petTarget("mob"); sim.petCast(25)
+check("Scorpid Poison: one stack, 5 ticks of 2", sim.petStacks(), 1)
+check("  marker counts it", sim.marker(), "10 dmg from 1 DoT(s)")
+sim.petCast(25); sim.petCast(25)
+check("  two more applications: 3 stacks", sim.petStacks(), 3)
+sim.petCast(25); sim.petCast(25)
+check("  capped at 5", sim.petStacks(), 5)
+sim.petCast(25)
+check("  a refresh at the cap adds no stack", sim.petStacks(), 5)
+# The pet has a target but its key is unreadable (secret GUID, no plate): the cast is dropped, not put on another mob.
+sim.reset(); sim.petTargetUnreadable(); sim.petCast(25)
+check("Scorpid Poison with an unreadable pet target: dropped", sim.marker(), "0 dmg from 0 DoT(s)")
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:

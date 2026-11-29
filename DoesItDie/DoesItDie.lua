@@ -45,6 +45,7 @@ local KNOWN_TICK_INTERVALS = {
     ["Holy Fire"] = 2,
     ["Rip"] = 2,
     ["Rupture"] = 2,
+    ["Scorpid Poison"] = 2,
 }
 
 -- DoTs whose ticks aren't even: each tick is the average tick times its factor (factors average 1, so the
@@ -84,7 +85,7 @@ local TRAP_DOTS = { ["Immolation Trap"] = true }
 -- tick and dropped Lacerate as "never ticked". Each tick is assumed to be one application's tick times the stacks
 -- (as in TBC; unverified on Forever); learned sizes are per application (see stackOnto, tickShape).
 -- Forever's hunters have a Lacerate too (one bleed over 21 sec, no stacks), hence the class: theirs refreshes.
-local STACKING_DOTS = { ["Lacerate"] = { cap = 5, class = "DRUID" } }
+local STACKING_DOTS = { ["Lacerate"] = { cap = 5, class = "DRUID" }, ["Scorpid Poison"] = { cap = 5 } }
 
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
@@ -921,6 +922,33 @@ local function stackOnto(dot, previous, cap)
     previous.stackedInto = dot -- its own ticks now count for this one (meterSkipReason)
 end
 
+-- Up to v0.9.4 the parser read "1,002 Shadow damage" as 2, and sizes learned for such spells then stayed wrong
+-- after the fix (Bane of Agony rank 6: /did reset fixed it). Which spells were hit depends on the player's gear
+-- (Forever's tooltips include spell power), so instead of a fixed list, the first cast of each spell whose tooltip
+-- now reads 1000 or more (the DoT, or the upfront hit that meter learning takes out) forgets what was learned for it (every combo point count too), once, before this cast reads
+-- it. Spells under 1000 were read right and keep theirs. db.overThousandChecked holds the spells already done.
+local function forgetPreFixLearning(spellID, total, desc)
+    local done = db.overThousandChecked
+    if not done or done[spellID] or not total then return end
+    local direct = total < 1000 and parseDirectPart(desc) or 0
+    if total < 1000 and not (type(direct) == "number" and direct >= 1000) then return end
+    done[spellID] = true
+    local prefix, forgot = spellID .. "x", {}
+    for key in pairs(db.ticks) do
+        if key == spellID or (type(key) == "string" and key:sub(1, #prefix) == prefix) then
+            table.insert(forgot, tostring(key))
+        end
+    end
+    for _, key in ipairs(forgot) do
+        local stored = tonumber(key) or key
+        db.ticks[stored] = nil
+        if db.tickWeights then db.tickWeights[stored] = nil end
+        if ns.dropSnapshots then ns.dropSnapshots(stored) end
+    end
+    trace(string.format("OVER 999 tooltip for spell %d (%d dmg): %s", spellID, total, #forgot > 0
+        and ("forgot sizes learned under the old reading: " .. table.concat(forgot, ", ")) or "nothing learned to forget"))
+end
+
 -- Returns the target key the DoT was applied to, or nil if the cast wasn't a tracked DoT.
 local function onPlayerCast(spellID, castGUID)
     local key = castTargetKey(castGUID)
@@ -947,6 +975,7 @@ local function onPlayerCast(spellID, castGUID)
         end
         return
     end
+    forgetPreFixLearning(spellID, total, desc)
     -- A finisher's tick size depends on the points spent, so learned sizes are kept per point count.
     local tickKey = spellID
     if isFinisher then tickKey = comboPoints and (spellID .. "x" .. comboPoints) or nil end
@@ -1285,8 +1314,15 @@ local function startTrapPreview()
     if not trap or trapPreview then return end
     local now = GetTime()
     if now - trap.placedAt < TRAP_AURA_MIN_AGE then return end
+    -- A trap that never sprang is gone after its lifetime; an aura after that is something else (seen minutes
+    -- later, from a pet's Demoralizing Screech, Serpent Sting...).
+    if now > trap.expiresAt then return end
     local key = unitKey("target")
     if not key then return end
+    -- This mob's aura changes already proved not to be the trap once (no first tick): the aura was something that
+    -- keeps changing on it (a pet's debuff every 10s), so don't flash the trap's damage on it again. The trap's
+    -- first tick still starts it there.
+    if trap.noPreview and trap.noPreview[key] then return end
     local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
         trap.interval, now)
     dot.name = trap.name -- newDot doesn't keep it; the display and the promotion below key on it
@@ -1584,6 +1620,10 @@ local function housekeep(now)
     -- An aura preview whose first tick never came was some other aura: drop it and leave the trap armed.
     if trapPreview and now > trapPreview.dot.nextTickAt + TICK_MATCH_WINDOW + 0.5 then
         trace("TRAP aura preview dropped: no first tick on its schedule")
+        if armedTrap then
+            armedTrap.noPreview = armedTrap.noPreview or {}
+            armedTrap.noPreview[trapPreview.key] = true
+        end
         trapPreview = nil
     end
     for key, dots in pairs(dotsByTarget) do
@@ -1769,6 +1809,42 @@ end
 -- Events
 ---------------------------------------------------------------------------
 
+-- Pet DoTs (Scorpid Poison): cast by the pet, so the player cast path never sees them. Each application stacks.
+local function onPetCast(spellID, ok, name, desc)
+    local stacking = ok and name and not isSecret(name) and STACKING_DOTS[name]
+    if not stacking or type(desc) ~= "string" or isSecret(desc) then return end
+    local total, school, duration, statedInterval = parseDot(desc, 1)
+    if not total then return end
+    -- The pet's target names the mob; without a readable key (secret GUID and no plate) skip rather than put the
+    -- DoT on a different mob than the one poisoned.
+    local key
+    if UnitExists("pettarget") then key = unitKey("pettarget") else key = unitKey("target") end
+    if not key then return end
+    local now = GetTime()
+    dotsByTarget[key] = dotsByTarget[key] or {}
+    local previous = dotsByTarget[key][name]
+    local dot = newDot(spellID, spellID, name, total, school, duration, statedInterval, now)
+    dot.name = name
+    if previous then stackOnto(dot, previous, stacking.cap) end
+    dotsByTarget[key][name] = dot
+    -- Pet casts don't go through the avoid path (avoidJustBefore/removeAvoidedDot): a dodged poison still adds a
+    -- stack, so the estimate errs high until two missed ticks drop it.
+    tallyCast(dot, parseDirectPart(desc))
+    dot.unsure = not db.ticks[spellID]
+    if not previous or (previous.stacks or 1) < (dot.stacks or 1) then
+        trace(string.format("PETDOT %s (id %d): stacks %d/%d", name, spellID, dot.stacks or 1, stacking.cap))
+    end
+end
+
+-- The pet's casts come on their own frame: RegisterUnitEvent replaces the filter an event already has.
+local petCastFrame = CreateFrame("Frame")
+petCastFrame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "pet")
+petCastFrame:SetScript("OnEvent", function(_, _, _, _, spellID)
+    if isSecret(spellID) then return end
+    local ok, name, desc = pcall(spellNameAndDescription, spellID)
+    onPetCast(spellID, ok, name, desc)
+end)
+
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_TARGET_CHANGED")
@@ -1798,6 +1874,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
             db.ticks, db.intervals, db.version = nil, nil, DB_VERSION
         end
         db.ticks = db.ticks or {}
+        db.overThousandChecked = db.overThousandChecked or {} -- see forgetPreFixLearning
         db.log = db.log or {}
         applyDefaults()
         ns.db = db

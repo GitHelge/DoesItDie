@@ -54,7 +54,7 @@ Consequences for the design:
 | Path | What |
 |---|---|
 | `DoesItDie/DoesItDie.lua` | The addon's core, in sections: constants and tables, helpers, description parsing, DoT tracking (combo points, cast outcomes, tick matching), settings and what `Options.lua` needs (`ns.*`), events, slash commands. Reaches the display through `ns.display`, `ns.refresh`, `ns.playFlash` (runtime only: it loads first) and hands it the tracking through `ns.tracking` |
-| `DoesItDie/Display.lua` | The target frame display: the marker on the health bar, the kill icon on the portrait, their look lists, animations, layering, attaching to Blizzard's, a custom or the options preview's frame, and `refresh`. Loaded right after `DoesItDie.lua`; gets `db` on ADDON_LOADED (`ns.display.setDb`) |
+| `DoesItDie/Display.lua` | The target frame display: the marker on the health bar, the kill icon on the portrait, their look lists, animations, layering, attaching to Blizzard's, a custom or the options preview's frame, and `refresh`. Layering: above the highest shown frame under the target frame; on Blizzard's target frame never below MEDIUM/1000 (`blizzardFloor`: v0.10.0 stopped counting Edit Mode's hidden MEDIUM/1000 frame, the walk then landed in LOW and the marker didn't show for players; v0.9.4 had that floor by accident), hidden while the world map is open (`coveredByWorldMap`, it shares MEDIUM). Focus.lua does the same for Blizzard's focus frame. Loaded right after `DoesItDie.lua`; gets `db` on ADDON_LOADED (`ns.display.setDb`) |
 | `DoesItDie/Options.lua` | The options window: live preview with a mock target frame, tabs (each a scrolling page, `addScrollPage`: its scrollbar only shows when the rows don't fit, as on Nameplates and Focus; the wheel scrolls it even over sliders), presets, hand-built controls; the learned tick sizes viewer (Advanced > View, `/did ticks`: per spell its icon, rank, learned vs tooltip tick, hover tooltip, shift-click link, forget); plus a small page in Options > AddOns that opens it. Shares data with `DoesItDie.lua` through the addon namespace (`local _, ns = ...`) |
 | `DoesItDie/Frames.lua` | Custom target frame (options' Advanced tab): attach the marker and kill icon to another addon's target frame instead of Blizzard's (which unit frame replacements hide). Settings hold frame paths (`GlobalName.key.key`); a Pick mode highlights and takes the frame under the mouse. The marker only needs the bar's rectangle, so the bar must fill left to right and be exactly the fill area. With the setting empty (or its path not found), a known replacement target frame is used before Blizzard's: EllesmereUI's (`EllesmereUIUnitFrames_Target.Health`, which only exists while EllesmereUI draws the target frame; `ns.knownTargetFrame`), with the kill icon on its `.Portrait` when that's shown (EllesmereUI hides the portrait's backdrop when portraits are off), else on the bar. BetterBlizzFrames' bigger health bars are its own unnamed bar over Blizzard's (alpha 0, old size): `ns.betterBlizzHealthBar` asks `BBF.HealthBar(frame)` for it, on target and focus (from its source, `shared/healthbarMirror.lua`; untested in-game); the target's bar is rechecked once a second since BBF can switch without a target change. When the attached frame (custom or Blizzard's) isn't visible, the display hides. Typed EllesmereUI path verified in-game by users |
 | `DoesItDie/Nameplates.lua` | The marker and a small kill icon on every enemy nameplate with your DoTs (per-plate widgets parented to Blizzard's recycled plate frames, fed via `ns.dotBreakdownForUnit`; with EllesmereUI's nameplates, parented to its own pooled plate frame instead, found in `EllesmereNameplates_NS.plates[unit]`, in its health bar's strata since it flattens the plate's render layers; verified in-game; with Platynator's, anchored to its health widget's bar (its displays are found by scanning UIParent's and the plate's children, throttled) and re-anchored when Platynator reassigns a display, in that bar's strata); with Threat Plates', anchored the same way to `plate.TPFrame.visual.Healthbar` (`.healthbar` in older versions) while `TPFrame.Active`: its plate frame is parented to WorldFrame, not the plate, so the search below can't reach it (`findThreatPlatesBar`, from its source: Backupiseasy/ThreatPlates `Nameplate.lua`, `Elements/Healthbar.lua`); with any other nameplate addon that hides Blizzard's bar (Plater, KUI, ...), an automatic search finds a shown StatusBar under a field named like `health` among the frames inside the plate (`searchHealthBar`: breadth-first through frames inside the plate and plain tables up to 200 entries; Blizzard's UnitFrame skipped; each field checked under its own pcall, since framework objects can throw when read and one used to abort the whole search; cached per plate and searched again at most once a second); the Advanced tab's Nameplate health bar (`customPlateHealthBar`, keys from the plate) overrides it. The marker fills from the bar's left end, or from the right (`plateFillDirection`, `focusFillDirection`: auto follows the bar's `GetReverseFill()`) for bars that drain to the right; untested in-game. When nothing is found and Blizzard's bar is hidden, only the kill icon is drawn beside the plate (as before v0.7.0; a marker there would float). Plater and Threat Plates untested in-game, with their own look settings (`plate*`, since enemy plates are red) and a mock plate in the options preview; plus the `/did plates` probe. Probe verified plates are reachable and anchorable in the open world, in and out of combat; markers work in dungeons too (mobs keyed by plate, see How the tracking works) |
@@ -93,6 +93,9 @@ Consequences for the design:
    **Immolation Trap** (`TRAP_DOTS`) only arms on cast: the trap casts the DoT when it springs, with no event for
    the player. The first unmatched Fire hit of a plausible size on any mob, at least one tick after placing and
    within the trap's minute, becomes its tick 1 (`springTrap`). Placing another Fire trap disarms it.
+   A `UNIT_AURA` on the target while it's armed previews it there (`startTrapPreview`), dropped when no first tick
+   follows. Only within the trap's minute, and once per mob per trap: a pet's debuff (Demoralizing Screech every
+   10s) otherwise flashed the trap's damage on the mob being fought.
 2. **Combo points** are secret, so they're **counted** from builders ("Awards N combo point"), with dodges and
    misses taken back and resets on finishers and target changes (which also clear the cached reading). When the
    APIs give no number, Blizzard's combo point display is read (`displayedComboPoints`, PR #14; unverified
@@ -205,6 +208,10 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     the tests set the "C" locale before starting Lua so they behave like the game. Patterns over multibyte text
     (Korean, Chinese) spell digits `[0-9]`.
   - Bump `DB_VERSION` when learned tick data from older versions would be wrong.
+  - Sizes learned while tooltips over 999 were misread (up to v0.9.4) are forgotten once per spell, at its first cast
+    whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
+    `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
+    were read right.
   - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 102 and
     `Display.lua` 104; features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
@@ -219,17 +226,18 @@ whether its first tick lands one interval after springing are assumed from Class
 
 Known limitations:
 
-- Only the **player's** DoTs are tracked, plus party members' with "Share DoTs with party" on, when they run
-  DoesItDie too, and only in the open world. A party member's DoT shows about a second late (message delay plus the
+- Only the **player's** DoTs (and the hunter pet's Scorpid Poison) are tracked, plus party members' with "Share
+  DoTs with party" on, when they run DoesItDie too, and only in the open world. A party member's DoT shows about a second late (message delay plus the
   0.2s check), and what they send is their own estimate.
 - Immolation Trap: if the trapped mob's first tick isn't seen (not target, focus or a visible nameplate), a later
   tick is taken as tick 1 and that trap's estimate runs high. Someone else's Fire tick of a similar size while the
   trap is armed can also be taken for it.
-- Proc DoTs with no cast (Deep Wounds, Ignite, poisons) aren't tracked. Their ticks show up as unmatched hits.
+- Proc DoTs with no cast (Deep Wounds, Ignite, rogue poisons) aren't tracked. Their ticks show up as unmatched
+  hits. Pet DoTs are: the pet's casts come on their own frame (see `onPetCast`).
 - Uneven DoTs need a tick shape in `TICK_SHAPES` (Bane/Curse of Agony: 4 ticks at 0.5x, 4 at 1x, 4 at 1.5x the
   average, confirmed in-game); anything uneven that isn't listed is treated as even.
-- Stacking DoTs (`STACKING_DOTS`: the druid's Lacerate, up to 5; Forever's hunter Lacerate doesn't stack, hence the
-  class check): a recast adds a stack on the running tick rhythm and
+- Stacking DoTs (`STACKING_DOTS`: the druid's Lacerate, up to 5; the hunter pet's Scorpid Poison, up to 5, 2 s
+  ticks; Forever's hunter Lacerate doesn't stack, hence the class check): a recast adds a stack on the running tick rhythm and
   refreshes the duration from the latest tick slot (`stackOnto`; both seen in-game, log 2026-11-13). Each tick
   is assumed to be one application's tick times the stacks (unverified on Forever: its tooltip's "plus 10% weapon
   damage per existing application" may mean something else); sizes are learned and tallied per application (the
