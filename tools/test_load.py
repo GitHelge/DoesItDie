@@ -1671,6 +1671,10 @@ step("option on: Flamestrike drawn", lambda: (H.update(0.3), H.fire("PLAYER_TARG
 check("  drawing logged", any("drawing flamestrike" in l for l in procs_log()), True)
 check("  target set up", any("target set up" in l and "flamestrike ok" in l for l in procs_log()), True)
 check("  size read from the highest rank", any("flamestrike: 1032 damage" in l for l in procs_log()), True)
+setups = sum("target set up" in l for l in procs_log())
+G.DoesItDieDB.fillTexture = "flat"
+step("a marker look setting changes", lambda: (H.update(1.1), H.update(0.3)))
+check("  strips made again in the new look", sum("target set up" in l for l in procs_log()) > setups, True)
 step("/did procs test", lambda: (G.SlashCmdList.DOESITDIE("procs test"), H.update(0.3), H.update(1.1)))
 check("  test spec drawn after Flamestrike", any("drawing flamestrike,test" in l for l in procs_log()), True)
 check("  test size from Fireball", any("test: 2 damage" in l for l in procs_log()), True)

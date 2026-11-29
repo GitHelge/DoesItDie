@@ -11,7 +11,9 @@
 --     of the DoTs the addon tracks, party DoTs included). Pinning a strip to the end of another slot's strip
 --     doesn't work (it never showed in the probe), so a second spec starts after the first one's whole size.
 --   * it ends at start + the DoT's whole damage (another plain StatusBar's fill), so with the duration bar inside
---     it, the visible part is damage x the time left (x stacks / 5 for stacking ones).
+--     it, the visible part is damage x the time left (x stacks / 5 for stacking ones). It's drawn in the marker's
+--     look, as one more per-DoT segment (fill texture, color mode, opacity, outline; plate* on nameplates), and
+--     made again when those settings change.
 --   * a kill icon sits on the strip's end, inside a clip frame that starts where the green health ends: it shows
 --     only once the strip ends past the green, i.e. when DoTs + this proc kill. The portrait's kill icon and the
 --     marker's number can't include procs (Lua can't read them).
@@ -20,13 +22,14 @@
 -- Devouring Plague copies spread by Devouring Contagion (stepping aside where the tracking has its own Plague).
 -- Debuff IDs are Classic's; unverified on Forever except where noted. `/did procs test` adds a spec for one of your
 -- own DoTs (drawn after the marker, so counted twice) to see the strips without these spells.
-local _, ns = ...
+local ADDON_NAME, ns = ...
 local T = ns.locale.T
 
 local MAX_STACKS = 5
 local FEED_SECONDS = 0.1
 local LAYER_SECONDS = 1
 local WHITE = "Interface\\Buttons\\WHITE8X8"
+local TEXTURE_DIR = "Interface\\AddOns\\" .. ADDON_NAME .. "\\Textures\\"
 local FALLBACK_ICON = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8"
 
 -- castIDs: the spells you cast (or coat with), lowest rank first, whose tooltip gives the size. ids: the debuffs.
@@ -147,32 +150,112 @@ end
 -- Hosts and slots
 ---------------------------------------------------------------------------
 
-local function iconPath()
-    local icons = ns.lists and ns.lists.icons
-    local id = ns.db and ns.db.skullIcon
-    for _, icon in ipairs(icons or {}) do if icon.id == id then return icon.path end end
+-- The marker's look, per host: the target frame's settings, or the nameplates' (plate*). Each strip is drawn like
+-- one of the marker's per-DoT segments: full height, the same fill texture, color mode, opacity and outline.
+local LOOK_KEYS = {
+    target = { fill = "fillTexture", color = "fillColor", opacity = "fillOpacity", mode = "dotColors",
+        outline = "outlineStyle", dash = "dashLength", thickness = "outlineThickness", outlineColor = "outlineColor",
+        outlineOpacity = "outlineOpacity", icon = "skullIcon" },
+    plate = { fill = "plateFillTexture", color = "plateFillColor", opacity = "plateFillOpacity", mode = "plateDotColors",
+        outline = "plateOutlineStyle", dash = "plateDashLength", thickness = "plateOutlineThickness",
+        outlineColor = "plateOutlineColor", outlineOpacity = "plateOutlineOpacity", icon = "plateIcon" },
+}
+
+local function lookOf(kind)
+    local keys, db, look = LOOK_KEYS[kind], ns.db or {}, {}
+    for name, key in pairs(keys) do look[name] = db[key] end
+    return look
+end
+
+-- A string that changes whenever a setting the strips are drawn with does: the hosts are made again then.
+local function lookSignature()
+    local parts = {}
+    for _, kind in ipairs({ "target", "plate" }) do
+        local look = lookOf(kind)
+        for _, name in ipairs({ "fill", "color", "opacity", "mode", "outline", "dash", "thickness", "outlineColor",
+            "outlineOpacity", "icon" }) do
+            parts[#parts + 1] = tostring(look[name])
+        end
+    end
+    parts[#parts + 1] = tostring(ns.db and ns.db.partyDotColor)
+    return table.concat(parts, ";")
+end
+
+local function iconPath(look)
+    for _, icon in ipairs(ns.lists and ns.lists.icons or {}) do
+        if icon.id == look.icon then return icon.path end
+    end
     return FALLBACK_ICON
 end
 
-local function colorOf(spec)
-    local colors = ns.display and ns.display.schoolColors
-    local c = colors and colors[spec.school]
-    if c then return c[1], c[2], c[3] end
-    return 1, 1, 1
+local function fillRGBA(spec, look)
+    local alpha = (tonumber(look.opacity) or 100) / 100
+    if look.mode == "single" and ns.colorOf then
+        local r, g, b = ns.colorOf(look.color)
+        return r, g, b, alpha
+    end
+    if ns.dotColor then
+        local name = spec.name or readable(C_Spell and C_Spell.GetSpellName, spec.castIDs[1]) or spec.key
+        local ok, c = pcall(ns.dotColor, { name = name, school = spec.school }, look.mode)
+        if ok and c then return c[1], c[2], c[3], alpha end
+    end
+    return 1, 1, 1, alpha
+end
+
+local function styleFill(texture, spec, look)
+    -- As the marker's segments: the style's texture, flat when it has none (or fades in).
+    local style = ns.findById and ns.lists and ns.findById(ns.lists.fills, look.fill)
+    local path = (style and style.path and not style.gradient) and style.path or WHITE
+    local tiled = style and style.tiled or false
+    texture:SetTexture(path, tiled and "REPEAT" or nil, tiled and "REPEAT" or nil)
+    texture:SetHorizTile(tiled)
+    texture:SetVertTile(tiled)
+    texture:SetVertexColor(fillRGBA(spec, look))
+end
+
+-- An outline around the strip, from the strip's start to the drained fill's end.
+local function addOutline(parent, button, fillEnd, look)
+    if look.outline == "none" then return end
+    local thickness = tonumber(look.thickness) or 1
+    local r, g, b = 1, 1, 1
+    if ns.colorOf then r, g, b = ns.colorOf(look.outlineColor) end
+    local a = (tonumber(look.outlineOpacity) or 100) / 100
+    local function edge(horizontal)
+        local t = parent:CreateTexture(nil, "OVERLAY")
+        if look.outline == "dashed" then
+            t:SetTexture(TEXTURE_DIR .. (horizontal and "DashH" or "DashV") .. tostring(look.dash or 4), "REPEAT", "REPEAT")
+            t:SetHorizTile(horizontal)
+            t:SetVertTile(not horizontal)
+        else
+            t:SetTexture(WHITE)
+        end
+        t:SetVertexColor(r, g, b, a)
+        if horizontal then t:SetHeight(thickness) else t:SetWidth(thickness) end
+        return t
+    end
+    local top, bottom, left, right = edge(true), edge(true), edge(false), edge(false)
+    top:SetPoint("TOPLEFT", button, "TOPLEFT")
+    top:SetPoint("TOPRIGHT", fillEnd, "TOPRIGHT")
+    bottom:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT")
+    bottom:SetPoint("BOTTOMRIGHT", fillEnd, "BOTTOMRIGHT")
+    left:SetPoint("TOPLEFT", button, "TOPLEFT")
+    left:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT")
+    right:SetPoint("TOPRIGHT", fillEnd, "TOPRIGHT")
+    right:SetPoint("BOTTOMRIGHT", fillEnd, "BOTTOMRIGHT")
 end
 
 local function initSlot(host, slot, button)
+    local look = lookOf(host.kind)
     button:ClearAllPoints()
     button:SetPoint("TOPLEFT", slot.start:GetStatusBarTexture(), "TOPRIGHT")
     button:SetPoint("BOTTOMRIGHT", slot.scale:GetStatusBarTexture(), "BOTTOMRIGHT")
     local clip = newFrame("Frame", button)
     clip:SetClipsChildren(true)
     clip:SetAllPoints(host.bar)
+    -- The game drains this bar with the time left; its own fill is invisible, our textures follow its end.
     local timer = newFrame("StatusBar", clip)
     timer:SetStatusBarTexture(WHITE)
-    local r, g, b = colorOf(slot.spec)
-    local opacity = (ns.db and ns.db.fillOpacity or 60) / 100
-    timer:SetStatusBarColor(r, g, b, math.max(0.35, opacity))
+    timer:SetStatusBarColor(0, 0, 0, 0)
     timer:SetMinMaxValues(0, 1)
     timer:SetValue(0)
     if slot.spec.stacked then
@@ -190,6 +273,12 @@ local function initSlot(host, slot, button)
         timer:SetAllPoints(button)
     end
     button:SetDurationBar(timer, { direction = Enum.StatusBarTimerDirection.RemainingTime })
+    local fillEnd = timer:GetStatusBarTexture()
+    local fill = clip:CreateTexture(nil, "ARTWORK")
+    fill:SetPoint("TOPLEFT", button, "TOPLEFT")
+    fill:SetPoint("BOTTOMRIGHT", fillEnd, "BOTTOMRIGHT")
+    styleFill(fill, slot.spec, look)
+    addOutline(clip, button, fillEnd, look)
     -- The kill icon: on the strip's end, inside a clip from where the green ends to just past the bar.
     local size = host.iconSize
     local killClip = CreateFrame("Frame", nil, button)
@@ -197,9 +286,9 @@ local function initSlot(host, slot, button)
     killClip:SetPoint("TOPLEFT", host.bar:GetStatusBarTexture(), "TOPRIGHT", 0, size)
     killClip:SetPoint("BOTTOMRIGHT", host.bar, "BOTTOMRIGHT", size, -size)
     local icon = killClip:CreateTexture(nil, "OVERLAY")
-    icon:SetTexture(iconPath())
+    icon:SetTexture(iconPath(look))
     icon:SetSize(size, size)
-    icon:SetPoint("CENTER", timer:GetStatusBarTexture(), "RIGHT")
+    icon:SetPoint("CENTER", fillEnd, "RIGHT")
     slot.ready = true
 end
 
@@ -436,7 +525,7 @@ local function refreshSizes()
     end
 end
 
-local feedElapsed, layerElapsed, lastEnabled = 0, LAYER_SECONDS, nil
+local feedElapsed, layerElapsed, lastEnabled, lastLook = 0, LAYER_SECONDS, nil, nil
 frame:SetScript("OnUpdate", function(_, elapsed)
     local db = ns.db
     if not db then return end
@@ -449,6 +538,11 @@ frame:SetScript("OnUpdate", function(_, elapsed)
     layerElapsed = layerElapsed + elapsed
     if layerElapsed >= LAYER_SECONDS then
         layerElapsed = 0
+        local look = lookSignature()
+        if look ~= lastLook then
+            if lastLook then rebuild() end
+            lastLook = look
+        end
         refreshSizes()
         -- The target frame host follows the marker's layer, and steps aside under the world map as it does.
         local bar = ns.display and ns.display.healthBar and ns.display.healthBar()
