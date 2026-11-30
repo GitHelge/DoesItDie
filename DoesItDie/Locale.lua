@@ -80,7 +80,7 @@ end
 -- Agony). Frostfire Bolt is Forever's own spell with no known ID: it relies on each language's names.
 L.SPELL_IDS = {
     ["Insect Swarm"] = 5570, ["Curse of Agony"] = 980, ["Fireball"] = 133, ["Holy Fire"] = 14914,
-    ["Rip"] = 1079, ["Rupture"] = 1943, ["Siphon Life"] = 18265,
+    ["Rip"] = 1079, ["Rupture"] = 1943, ["Garrote"] = 703, ["Hemorrhage"] = 16511, ["Siphon Life"] = 18265,
     ["Rain of Fire"] = 5740, ["Hellfire"] = 1949, ["Blizzard"] = 10, ["Flamestrike"] = 2120,
     ["Consecration"] = 26573, ["Hurricane"] = 16914, ["Volley"] = 1510,
     ["Drain Life"] = 689, ["Drain Soul"] = 1120, ["Drain Mana"] = 5138, ["Health Funnel"] = 755,
