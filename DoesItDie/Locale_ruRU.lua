@@ -110,6 +110,15 @@ local function parseDot(desc, comboPoints)
     -- Weapon poisons ("Смазать оружие ядом") are proc DoTs, not cast on the target.
     if desc:find("Смазать оружие", 1, true) then return nil end
 
+    -- A rate per second (Arcane Missiles): "наносящими 25 ед. урона от тайной магии раз в секунду в течение 3 сек."
+    -- Read before lastClause, which would take the 25 as the whole channel's damage.
+    local each, eachWords, eachLasts =
+        desc:match("([0-9]+)[^0-9]-урона([^0-9]-) раз в секунду в течение ([0-9]+%.?[0-9]*) сек")
+    if each and tonumber(eachLasts) > 0 then
+        eachLasts = tonumber(eachLasts)
+        return tonumber(each) * math.floor(eachLasts + 0.5), schoolFromWords(eachWords), eachLasts, 1
+    end
+
     local total, words, duration = lastClause(desc, "урона")
     if total and duration > 0 then return total, schoolFromWords(words), duration end
 
@@ -121,7 +130,7 @@ local function parseDot(desc, comboPoints)
     end
 
     -- A drain stated as a rate: "Вы похищаете у цели 11 ед. здоровья раз в 3 сек. ... Время действия – 30 сек."
-    -- (Siphon Life; its school comes from SCHOOL_BY_NAME). Drain Life reads the same way but is ignored by name.
+    -- (Siphon Life and Drain Life; their school comes from SCHOOL_BY_NAME).
     local amount, every = desc:match("похищаете у цели ([0-9]+) ед%. здоровья раз в ([0-9]+%.?[0-9]*) сек")
     local lasts = desc:match("Время действия [^0-9]-([0-9]+%.?[0-9]*) сек")
     if amount and every and lasts then

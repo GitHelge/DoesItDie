@@ -82,7 +82,7 @@ Consequences for the design:
 ## How the tracking works (high level)
 
 1. **Cast** (`UNIT_SPELLCAST_SUCCEEDED`, player only): parse the description (`parseDot`). Skip ignored spells
-   (AoE, channels, Explosive Trap, delayed damage), heals and weapon poisons. Finishers (Rip, Rupture) read the
+   (AoE, channels that aren't single-target damage, Explosive Trap, delayed damage), heals and weapon poisons. Finishers (Rip, Rupture) read the
    per-combo-point table. The DoT goes on the mob that was targeted at `UNIT_SPELLCAST_SENT` (matched by cast
    GUID): players who tab-dot have often changed target by the time an instant's cast event arrives. The send
    event names the cast's target: a name matching the focus, the soft enemy or the mouseover unit (and not the
@@ -96,6 +96,20 @@ Consequences for the design:
    A `UNIT_AURA` on the target while it's armed previews it there (`startTrapPreview`), dropped when no first tick
    follows. Only within the trap's minute, and once per mob per trap: a pet's debuff (Demoralizing Screech every
    10s) otherwise flashed the trap's damage on the mob being fought.
+   **Channels** (Drain Life, Drain Soul, Mind Flay, Arcane Missiles; `channel` in `DoesItDie.lua`): the cast makes a
+   DoT as usual, and the player's own `UNIT_SPELLCAST_CHANNEL_START/UPDATE/STOP` follow it. At start,
+   `UnitChannelInfo("player")`'s start and end replace the cast's timing and the tooltip's tick count is spread over
+   the real length (haste shortens the interval). UPDATE is pushback: the end moves earlier, the ticks keep their
+   rhythm and those past the new end stop counting. STOP before the end (moving, interrupt, cancel) ends it there;
+   a STOP while `UnitChannelInfo` still reports a channel belongs to the channel the current one replaced (Mind Flay
+   recast) and is ignored. START and SUCCEEDED may come in either order (each waits 1 s for the other). Expiry is the
+   channel's end plus how late its ticks land (`channelShift`, from `anchorTick`), so Arcane Missiles' missiles in
+   flight still count (`PROJECTILE_DOTS` gives its first tick the travel allowance). Remaining ticks are counted
+   without rounding up (`channel.ticksLeft`). Tick rhythm: Drain Life and Arcane Missiles state it, Mind Flay 1 s
+   (`KNOWN_TICK_INTERVALS`), Drain Soul the 3 s default (Classic's; unverified on Forever). Starshards stays ignored
+   (its rhythm is unknown). Arcane Missiles' "damage each second for N sec" is read in English and Russian only.
+   Unverified in-game: the channel events, `UnitChannelInfo` being readable, the event order and Forever's pushback.
+   `CHANNEL` log lines show each step.
 2. **Combo points** are secret, so they're **counted** from builders ("Awards N combo point"), with dodges and
    misses taken back and resets on finishers and target changes (which also clear the cached reading). When the
    APIs give no number, Blizzard's combo point display is read (`displayedComboPoints`, PR #14; unverified
@@ -217,7 +231,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
     `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
     were read right.
-  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 102 and
+  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 105 and
     `Display.lua` 104; features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
     (`lupa.lua51`), so going over fails it.
@@ -226,8 +240,9 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
 
 Verified in-game: Hunter (Serpent Sting, early version), low-level Warlock (Immolate, Corruption), Druid
 (Rip with counted combo points, Moonfire, misses). Every Forever damage tooltip for all classes goes through
-`test_spellbook.py`: 24 are tracked as DoTs, plus Immolation Trap (unverified in-game: tick interval and
-whether its first tick lands one interval after springing are assumed from Classic), 12 deliberately ignored.
+`test_spellbook.py`: 27 are tracked as DoTs (Drain Soul, Mind Flay and Arcane Missiles among them, as channels; Drain
+Life too, though its "Transfers ... health" tooltip isn't in that list), plus Immolation Trap (unverified in-game: tick
+interval and whether its first tick lands one interval after springing are assumed from Classic), 9 deliberately ignored.
 
 Known limitations:
 

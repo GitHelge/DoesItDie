@@ -111,15 +111,15 @@ FR_CASES = [
     ("Consécration", "Consacre le sol et inflige 16 points de dégâts du sacré en 8 sec aux adversaires qui entrent dans la zone.",
      None, "ignored (list)"),
     ("Projectiles des arcanes", "Lance des projectiles des arcanes sur l'ennemi et inflige 25 points de dégâts des Arcanes toutes les secondes pendant 3 sec.",
-     None, "ignored (list)"),
+     None, "not tracked"),
     ("Éclats stellaires", "Une pluie d'éclats lunaires s'abat sur la tête de l'ennemi et lui inflige 162 points de dégâts des Arcanes en 6 sec.",
      None, "ignored (list)"),
     ("Drain de vie", "Transfère 10 points de vie de la cible vers le personnage lanceur toutes les 1 s. Dure 5 sec.",
-     None, "ignored (list)"),
+     None, "50 dmg, school 32, 5s, every 1s -> 5 ticks of 10.0"),
     ("Siphon d'âme", "Draine l'âme de la cible et lui inflige 85 points de dégâts d'ombre en 15 sec.",
-     None, "ignored (list)"),
+     None, "85 dmg, school 32, 15s, every 3s -> 5 ticks of 17.0"),
     ("Fouet mental", "Attaque l'esprit de la cible avec l'énergie de l'ombre, ce qui lui inflige 63 points de dégâts d'ombre en 3 sec et réduit sa vitesse de déplacement de 50 %.",
-     None, "ignored (list)"),
+     None, "63 dmg, school 32, 3s, every 1s -> 3 ticks of 21.0"),
     ("Drain de mana", "Transfère 44 points de mana toutes les 1 s de la cible vers le personnage lanceur. Dure 5 sec.",
      None, "ignored (list)"),
     ("Captation de vie", "Rend 12 points de vie toutes les secondes au familier du personnage lanceur pendant 10 sec.",
@@ -161,7 +161,7 @@ ES_CASES = [
     ("Veneno instantáneo", "Cubre un arma con veneno que dura 30 min. Cada golpe puede inflijir 13 p. de daño de Naturaleza durante 4 s.",
      None, "not tracked"),
     ("Lluvia de Fuego", "Invoca una lluvia de fuego que inflige 42 p. de daño de Fuego durante 8 s.", None, "ignored (list)"),
-    ("Despelleje mental", "Asalta la mente del objetivo, causando 75 p. de daño de las Sombras durante 3 s.", None, "ignored (list)"),
+    ("Despelleje mental", "Asalta la mente del objetivo, causando 75 p. de daño de las Sombras durante 3 s.", None, "75 dmg, school 32, 3s, every 1s -> 3 ticks of 25.0"),
 ]
 
 # Combo points, finishers and name lookups the cases above don't cover.

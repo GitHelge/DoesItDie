@@ -30,6 +30,7 @@ local IMMUNE_DROPS = 2
 local PROJECTILE_TRAVEL = 1.5
 local PROJECTILE_DOTS = {
     ["Serpent Sting"] = true, ["Fireball"] = true, ["Pyroblast"] = true, ["Frostfire Bolt"] = true,
+    ["Arcane Missiles"] = true, -- a channel: each missile lands a little after its tick (see channel.begin)
 }
 -- Once a DoT's tick size is known, same-school hits further off than this are someone else's (the Imp's
 -- Firebolt next to Immolate, white hits next to Rip). Ticks within one cast barely vary (15,15,15,16);
@@ -51,6 +52,7 @@ local KNOWN_TICK_INTERVALS = {
     ["Rip"] = 2,
     ["Rupture"] = 2,
     ["Scorpid Poison"] = 2,
+    ["Mind Flay"] = 1, -- channels (Classic's rhythm, unverified on Forever); Drain Soul ticks on the 3s default
 }
 
 -- DoTs whose ticks aren't even: each tick is the average tick times its factor (factors average 1, so the
@@ -66,16 +68,17 @@ end
 -- Descriptions that don't name their school (Siphon Life's, and in Chinese also Corruption's, Fireball's and
 -- Pyroblast's periodic part).
 local SCHOOL_BY_NAME = {
-    ["Siphon Life"] = 32, ["Corruption"] = 32, ["Fireball"] = 4, ["Pyroblast"] = 4,
+    ["Siphon Life"] = 32, ["Drain Life"] = 32, ["Corruption"] = 32, ["Fireball"] = 4, ["Pyroblast"] = 4,
 }
 
--- Read like DoTs but aren't one on the current target: ground/area effects, channels, traps, and
--- delayed damage (Wyvern Sting only starts after the sleep).
+-- Read like DoTs but aren't one on the current target: ground/area effects, channels that aren't damage (Drain
+-- Mana, Health Funnel) or whose tick rhythm is unknown (Starshards), traps, and delayed damage (Wyvern Sting only
+-- starts after the sleep). Single-target damage channels (Drain Life, Drain Soul, Mind Flay, Arcane Missiles) are
+-- tracked: see channel.begin.
 local IGNORED_SPELLS = {
     ["Rain of Fire"] = true, ["Hellfire"] = true, ["Blizzard"] = true, ["Flamestrike"] = true,
     ["Consecration"] = true, ["Hurricane"] = true, ["Volley"] = true,
-    ["Drain Life"] = true, ["Drain Soul"] = true, ["Drain Mana"] = true, ["Health Funnel"] = true,
-    ["Mind Flay"] = true, ["Arcane Missiles"] = true, ["Starshards"] = true,
+    ["Drain Mana"] = true, ["Health Funnel"] = true, ["Starshards"] = true,
     ["Explosive Trap"] = true, ["Wyvern Sting"] = true,
 }
 
@@ -350,6 +353,12 @@ local function parseDot(desc, comboPoints)
     end
     if total and duration > 0 then return total, school, duration end
 
+    -- Arcane Missiles: "causing 209 Arcane damage each second for 5 sec".
+    local each, eachWords, eachLasts = desc:match("(%d+)%s*([%a ]-)%s*damage each second for (%d+%.?%d*) sec")
+    if each and tonumber(eachLasts) > 0 then
+        eachLasts = tonumber(eachLasts)
+        return tonumber(each) * math.floor(eachLasts + 0.5), schoolFromWords(eachWords), eachLasts, 1
+    end
     local amount, words, every = desc:match("(%d+)%s*([%a ]-)%s*damage every (%d+%.?%d*) sec")
     if not amount then
         amount, every = desc:match("(%d+) health.-every (%d+%.?%d*) sec")
@@ -972,6 +981,117 @@ local function forgetPreFixLearning(spellID, total, desc)
         and ("forgot sizes learned under the old reading: " .. table.concat(forgot, ", ")) or "nothing learned to forget"))
 end
 
+-- Channels (Drain Life, Drain Soul, Mind Flay, Arcane Missiles): tracked like any DoT from their cast, plus the
+-- player's own channel events, which say what a DoT can't: when the channel really started and ends.
+-- * Start (UNIT_SPELLCAST_CHANNEL_START): UnitChannelInfo's start and end replace the cast's timing, and the
+--   tooltip's tick count is spread over the real length, so haste shortens the interval instead of losing ticks.
+-- * Pushback (UNIT_SPELLCAST_CHANNEL_UPDATE): damage taken moves the end earlier; the ticks keep their rhythm and the
+--   ones past the new end are no longer counted.
+-- * Stop (UNIT_SPELLCAST_CHANNEL_STOP): moving, an interrupt or a cancel ends it now; nothing more is counted.
+-- CHANNEL_START and the cast's SUCCEEDED may come in either order: whichever comes first waits up to
+-- CHANNEL_MATCH_SECONDS for the other (pending: the start's timing; recent: the cast's DoT). Expiry is the channel's
+-- end plus how late its ticks land (channelShift, set by anchorTick): Arcane Missiles' missiles are still in flight
+-- when the channel ends. Unverified on Forever: the events, UnitChannelInfo being readable, the event order.
+local CHANNEL_MATCH_SECONDS = 1
+local CHANNEL_END_SLACK = 0.15  -- a stop this close to the end is the channel finishing, not cut short
+local channel = { pending = nil, recent = nil, dot = nil }
+
+-- The player's channel from UnitChannelInfo: start and end on GetTime's clock, and its spell ID. Nil when not
+-- channeling or unreadable.
+function channel.read()
+    if not UnitChannelInfo then return end
+    local ok, _, _, _, startMS, endMS, _, _, spellID = pcall(UnitChannelInfo, "player")
+    if not ok or isSecret(startMS) or isSecret(endMS) or type(startMS) ~= "number" or type(endMS) ~= "number"
+        or endMS <= startMS then
+        return
+    end
+    return startMS / 1000, endMS / 1000, not isSecret(spellID) and spellID or nil
+end
+
+function channel.setEnd(dot, endAt)
+    dot.channelEndAt = endAt
+    dot.expiresAt = endAt + (dot.channelShift or 0)
+end
+
+function channel.ticksLeft(dot)
+    return math.max(0, math.floor((dot.expiresAt - dot.nextTickAt + 0.05) / dot.interval) + 1)
+end
+
+-- The cast's DoT is a channel: take its real timing (when UnitChannelInfo can be read) and follow its events.
+function channel.begin(dot, startAt, endAt)
+    dot.channel = true
+    channel.dot = dot
+    if not startAt or dot.ticksSeen > 0 then
+        trace("CHANNEL " .. tostring(dot.name) .. " started (timing unreadable: the tooltip's is kept)")
+        return
+    end
+    local length = endAt - startAt
+    dot.duration, dot.interval = length, length / dot.totalTicks
+    dot.appliedAt, dot.channelStartAt, dot.nextTickAt = startAt, startAt, startAt + dot.interval
+    channel.setEnd(dot, endAt)
+    trace(string.format("CHANNEL %s started: %.2fs, %d ticks every %.2fs", tostring(dot.name), length,
+        dot.totalTicks, dot.interval))
+end
+
+-- From onPlayerCast, for every new DoT: a channel start that came first claims it, else it waits for one.
+function channel.cast(dot, spellID, now)
+    local pending = channel.pending
+    channel.pending = nil
+    if pending and pending.spellID == spellID and now - pending.at <= CHANNEL_MATCH_SECONDS then
+        channel.begin(dot, pending.startAt, pending.endAt)
+    else
+        channel.recent = { dot = dot, spellID = spellID, at = now }
+    end
+end
+
+-- UNIT_SPELLCAST_CHANNEL_START (player). Returns true when a DoT's timing changed.
+function channel.onStart(spellID)
+    if isSecret(spellID) then return end
+    local startAt, endAt = channel.read()
+    local recent, now = channel.recent, GetTime()
+    channel.recent = nil
+    if recent and recent.spellID == spellID and now - recent.at <= CHANNEL_MATCH_SECONDS then
+        channel.begin(recent.dot, startAt, endAt)
+        return true
+    end
+    channel.pending = { spellID = spellID, startAt = startAt, endAt = endAt, at = now }
+end
+
+-- UNIT_SPELLCAST_CHANNEL_UPDATE (player): pushback. Returns true when the end moved.
+function channel.onUpdate()
+    local dot = channel.dot
+    if not dot or not dot.channelStartAt then return end
+    local startAt, endAt = channel.read()
+    if not endAt or math.abs(startAt - dot.channelStartAt) > 0.05 or math.abs(endAt - dot.channelEndAt) < 0.01 then
+        return
+    end
+    local moved = endAt - dot.channelEndAt
+    channel.setEnd(dot, endAt)
+    trace(string.format("CHANNEL %s pushed back: ends %.2fs %s, %d tick(s) left", tostring(dot.name),
+        math.abs(moved), moved < 0 and "earlier" or "later", channel.ticksLeft(dot)))
+    return true
+end
+
+-- UNIT_SPELLCAST_CHANNEL_STOP (player). Returns true when the channel was cut short.
+function channel.onStop()
+    local dot = channel.dot
+    if not dot then return end
+    -- Still channeling: this stop was for the channel the current one replaced (a Mind Flay recast whose old stop
+    -- came late). The client reports no channel any more once its own one stops.
+    if channel.read() then
+        trace("CHANNEL stop ignored: " .. tostring(dot.name) .. " is still channeling")
+        return
+    end
+    channel.dot = nil
+    local now = GetTime()
+    local endAt = dot.channelEndAt or (dot.expiresAt - (dot.channelShift or 0))
+    if now >= endAt - CHANNEL_END_SLACK then return end
+    channel.setEnd(dot, now)
+    trace(string.format("CHANNEL %s stopped %.2fs early, %d tick(s) still landing", tostring(dot.name), endAt - now,
+        channel.ticksLeft(dot)))
+    return true
+end
+
 -- Returns the target key the DoT was applied to, or nil if the cast wasn't a tracked DoT.
 local function onPlayerCast(spellID, castGUID)
     local key = castTargetKey(castGUID)
@@ -1035,10 +1155,11 @@ local function onPlayerCast(spellID, castGUID)
         trace(string.format("IMMUNE? %s never ticked on this creature type before (%s): waiting for its first tick",
             name, dot.immuneKey))
     end
+    dot.name = dot.name or name
+    channel.cast(dot, spellID, now)
     lastDotCast = { key = key, name = name, dot = dot, previous = previous, at = now,
         comboRead = isFinisher and comboSource == "read" and comboPoints or nil,
         builderRead = awarded and pointsBefore or nil, awarded = awarded }
-    dot.name = dot.name or name
     tallyCast(dot, isFinisher and 0 or parseDirectPart(desc)) -- a finisher's point table is no upfront hit
     local learned = tickKey and db.ticks[tickKey]
     -- The starting estimate is shaky without a learned tick size (description numbers leave out spell power
@@ -1198,6 +1319,11 @@ local function anchorTick(dot, index, now)
     -- expiry based on the cast event would otherwise cut off the final tick.
     local tickIndex = math.max(1, math.floor((now - dot.appliedAt) / dot.interval + 0.5))
     dot.expiresAt = now + (dot.totalTicks - tickIndex) * dot.interval
+    -- A channel ends with the channel (pushed back or stopped), as late as its ticks land.
+    if dot.channelEndAt and dot.channelStartAt then
+        dot.channelShift = now - (dot.channelStartAt + tickIndex * dot.interval)
+        dot.expiresAt = dot.channelEndAt + dot.channelShift
+    end
     return tickIndex
 end
 
@@ -1691,8 +1817,15 @@ local function housekeep(now)
 end
 
 local function remainingDamage(dot)
-    if dot.nextTickAt > dot.expiresAt + dot.interval / 2 then return 0 end
-    local ticksLeft = math.floor((dot.expiresAt - dot.nextTickAt) / dot.interval + 0.5) + 1
+    local ticksLeft
+    if dot.channel then
+        -- A channel's end is exact (and a pushback can land it anywhere between ticks): no rounding up.
+        ticksLeft = channel.ticksLeft(dot)
+        if ticksLeft == 0 then return 0 end
+    else
+        if dot.nextTickAt > dot.expiresAt + dot.interval / 2 then return 0 end
+        ticksLeft = math.floor((dot.expiresAt - dot.nextTickAt) / dot.interval + 0.5) + 1
+    end
     if not dot.shape then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) end
     local average, total = expectedTick(dot), 0
     for number = math.max(1, dot.totalTicks - ticksLeft + 1), dot.totalTicks do
@@ -1894,6 +2027,10 @@ frame:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
+-- Channels: their real start and end, pushback and being cut short (see channel.begin).
+frame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player")
+frame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_UPDATE", "player")
+frame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_STOP", "player")
 frame:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")   -- keeps a recent combo point reading as backup
 frame:RegisterEvent("UNIT_COMBAT")
 -- The target's auras are secret in combat, but the event itself still fires when one changes: that's what tells the
@@ -1963,6 +2100,16 @@ frame:SetScript("OnEvent", function(self, event, ...)
         or event == "UNIT_SPELLCAST_INTERRUPTED" then
         local _, castGUID, spellID = ...
         if onCastEnded(event, castGUID, spellID) then ns.refresh() end
+
+    elseif event == "UNIT_SPELLCAST_CHANNEL_START" then
+        local _, _, spellID = ...
+        if channel.onStart(spellID) then ns.refresh() end
+
+    elseif event == "UNIT_SPELLCAST_CHANNEL_UPDATE" then
+        if channel.onUpdate() then ns.refresh() end
+
+    elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
+        if channel.onStop() then ns.refresh() end
 
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         local _, castGUID, spellID = ...

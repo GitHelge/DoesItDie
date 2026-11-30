@@ -97,9 +97,21 @@ local SPELLS = {
     [23] = { "Rip", "Finishing move that causes damage over time. 1 point : 420 damage over 12 sec. 5 points: 1,200 damage over 12 sec." },
     [24] = { "Immolate", "Burns the enemy for 1,050 Fire damage and then an additional 400 Fire damage over 15 sec." },
     [25] = { "Scorpid Poison", "Stings an enemy for 10 Nature damage over 10 sec. Effect can stack up to 5 times." },
+    -- Channels (Forever's tooltips).
+    [26] = { "Drain Life", "Transfers 51 health every 1 second from the target to the caster. Lasts 5 sec." },
+    [27] = { "Mind Flay", "Assault the target's mind with Shadow energy, causing 390 Shadow damage over 3 sec and slowing their movement speed by 50%." },
+    [28] = { "Arcane Missiles", "Launches Arcane Missiles at the enemy, causing 209 Arcane damage each second for 5 sec." },
+    [29] = { "Drain Soul", "Drains the soul of the target, causing 420 Shadow damage over 15 sec." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
+-- The player's channel as UnitChannelInfo reports it (nil: not channeling; "secret": unreadable).
+local channelInfo
+function UnitChannelInfo(unit)
+    if unit ~= "player" or not channelInfo then return end
+    if channelInfo == "secret" then return "x", "", 0, SECRET, SECRET, false, false, SECRET end
+    return "x", "", 0, channelInfo.startAt * 1000, channelInfo.endAt * 1000, false, false, channelInfo.spellID
+end
 """ + chunk("local UPDATE_INTERVAL", "-- User options") + chunk(
     "local function schoolFromWords", "---------------------------------------------------------------------------\n-- Settings") + chunk(
     "local function onPetCast", "local petCastFrame") + """
@@ -122,6 +134,8 @@ function api.reset(waitMode, estimateDuringCast)
     mouseoverCast.enabled, mouseoverCast.key, mouseoverCast.held = false, "NONE", false
     ComboFrame = nil
     playerClass = "DRUID"
+    channelInfo = nil
+    channel.pending, channel.recent, channel.dot = nil, nil, nil
     log = {}
 end
 function api.learn(spellID, perTick) db.ticks[spellID] = perTick end
@@ -139,6 +153,16 @@ function api.succeed(spellID, guid)
     return onPlayerCast(spellID, guid)
 end
 function api.cast(spellID) return api.succeed(spellID, api.send(spellID)) end
+-- Channels: UNIT_SPELLCAST_CHANNEL_START with UnitChannelInfo reporting `length` seconds from now (nil: unreadable),
+-- CHANNEL_UPDATE with the end moved to `endIn` seconds from now (pushback), CHANNEL_STOP (the channel is over).
+function api.channelStart(spellID, length)
+    channelInfo = length and { startAt = now, endAt = now + length, spellID = spellID } or "secret"
+    return channel.onStart(spellID)
+end
+function api.channelUpdate(endIn) channelInfo.endAt = now + endIn; return channel.onUpdate() end
+function api.channelStop() channelInfo = nil; return channel.onStop() end
+-- The stop of an earlier channel arriving after the next one started (UnitChannelInfo shows the new one).
+function api.lateChannelStop() return channel.onStop() end
 -- A cast with a cast time, event by event as the addon's handler runs them (SENT comes before START). The
 -- handlers are looked up by name, so without the feature these do nothing (and the checks fail instead of erroring).
 function api.start(spellID, guid, targetName)
@@ -1069,6 +1093,78 @@ check("  a refresh at the cap adds no stack", sim.petStacks(), 5)
 # The pet has a target but its key is unreadable (secret GUID, no plate): the cast is dropped, not put on another mob.
 sim.reset(); sim.petTargetUnreadable(); sim.petCast(25)
 check("Scorpid Poison with an unreadable pet target: dropped", sim.marker(), "0 dmg from 0 DoT(s)")
+
+# Channels: the cast's DoT takes the channel's real start and end (UnitChannelInfo), pushback moves the end, a stop
+# ends it.
+def channel_fight(start_first, length=5.0):
+    sim.reset(); sim.learn(26, 51)
+    if start_first:
+        sim.send(26); sim.channelStart(26, length); sim.succeed(26, "cast-x")
+    else:
+        sim.cast(26); sim.channelStart(26, length)
+
+for start_first in (False, True):
+    order = "CHANNEL_START first" if start_first else "cast event first"
+    channel_fight(start_first)
+    check(f"Drain Life ({order}): 5 ticks of 51", sim.marker(), "255 dmg from 1 DoT(s)")
+    check("  log says it follows the channel", "CHANNEL Drain Life started: 5.00s, 5 ticks every 1.00s" in sim.log(), True)
+    sim.advance(1.0); sim.hit(51, 32)
+    check("  after its first tick", sim.marker(), "204 dmg from 1 DoT(s)")
+
+channel_fight(False)
+sim.advance(1.0); sim.hit(51, 32); sim.advance(0.5)
+sim.channelUpdate(2.1)  # pushback: ends at 3.6s instead of 5s
+check("Drain Life pushed back to 3.6s: ticks at 2s and 3s left", sim.marker(), "102 dmg from 1 DoT(s)")
+check("  log says so", "CHANNEL Drain Life pushed back: ends 1.40s earlier, 2 tick(s) left" in sim.log(), True)
+sim.advance(0.5); sim.hit(51, 32)
+check("  a tick after the pushback keeps the shortened end", sim.marker(), "51 dmg from 1 DoT(s)")
+sim.advance(1.0); sim.hit(51, 32)
+check("  last tick", sim.marker(), "0 dmg from 1 DoT(s)")
+sim.advance(0.6); sim.channelStop()
+check("  the stop at its (new) end changes nothing", "stopped" in sim.log(), False)
+sim.advance(1.0)
+check("  then it's gone", sim.marker(), "0 dmg from 0 DoT(s)")
+
+channel_fight(False)
+sim.advance(1.0); sim.hit(51, 32); sim.advance(1.0); sim.hit(51, 32); sim.advance(0.5); sim.channelStop()
+check("Drain Life stopped at 2.5s (moved): nothing more", sim.marker(), "0 dmg from 1 DoT(s)")
+check("  log says so", "CHANNEL Drain Life stopped 2.50s early, 0 tick(s) still landing" in sim.log(), True)
+sim.advance(0.5); sim.hit(51, 32)
+check("  a Shadow hit at the old tick time isn't taken for a tick", "TICK Drain Life" in sim.log().split("stopped")[-1], False)
+
+channel_fight(False, length=4.0)  # haste: 5 ticks in 4s
+check("Drain Life hasted to 4s: still 5 ticks", sim.marker(), "255 dmg from 1 DoT(s)")
+sim.advance(0.8); sim.hit(51, 32); sim.advance(0.8); sim.hit(51, 32)
+check("  ticks every 0.8s match", (sim.log().count("TICK Drain Life"), sim.marker()), (2, "153 dmg from 1 DoT(s)"))
+
+channel_fight(False)
+sim.advance(1.0); sim.hiddenHit(32); sim.advance(1.0); sim.hiddenHit(32)
+check("Drain Life with hidden amounts: ticks still counted", sim.marker(), "153 dmg from 1 DoT(s)")
+
+# Mind Flay recast before it ends (clipping): the old channel's stop must not end the new one, in either order.
+sim.reset(); sim.learn(27, 130); sim.cast(27); sim.channelStart(27, 3.0)
+sim.advance(1.0); sim.hit(130, 32); sim.advance(0.5)
+sim.channelStop(); sim.send(27); sim.channelStart(27, 3.0); sim.succeed(27, "cast-y")
+check("Mind Flay clipped and recast (stop, start, cast): the new one's 390", sim.marker(), "390 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(27, 130); sim.cast(27); sim.channelStart(27, 3.0)
+sim.advance(1.5); sim.cast(27); sim.channelStart(27, 3.0); sim.lateChannelStop()
+check("  old channel's stop arriving after the new start: ignored", sim.marker(), "390 dmg from 1 DoT(s)")
+
+# Arcane Missiles: each missile lands ~0.4s after its tick; the end moves with them.
+sim.reset(); sim.learn(28, 209); sim.cast(28); sim.channelStart(28, 5.0)
+check("Arcane Missiles: 5 missiles", sim.marker(), "1045 dmg from 1 DoT(s)")
+sim.advance(1.4); sim.hit(209, 64); sim.advance(1.0); sim.hit(209, 64)
+check("  two missiles landed late: matched", sim.log().count("TICK Arcane Missiles"), 2)
+sim.advance(0.7); sim.channelStop()  # stopped at 3.1s: the third missile left at 3.0s and is still in flight
+check("  stopped at 3.1s: the missile in flight still counts", sim.marker(), "209 dmg from 1 DoT(s)")
+sim.advance(0.3); sim.hit(209, 64)
+check("  it lands", sim.marker(), "0 dmg from 1 DoT(s)")
+
+# UnitChannelInfo unreadable: the tooltip's timing is kept, and a stop still ends it.
+sim.reset(); sim.learn(29, 84); sim.cast(29); sim.channelStart(29, None)
+check("Drain Soul, channel timing unreadable: the tooltip's 5 ticks", sim.marker(), "420 dmg from 1 DoT(s)")
+sim.advance(3.0); sim.hit(84, 32); sim.advance(1.0); sim.channelStop()
+check("  stopped at 4s: nothing more", sim.marker(), "0 dmg from 1 DoT(s)")
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:
