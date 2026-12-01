@@ -1,5 +1,10 @@
 # DoesItDie
 
+## Unreleased
+
+- **Count crits (off by default):** tick "Count crits" on the Advanced tab to have the estimate include your DoTs' usual crits, so it shows the damage they'll deal on average instead of with no crits at all. It learns how often each spell's ticks crit as you play. Off by default because then the kill icon can show for a target that survives when your ticks don't crit. Thanks to tadiaki14303 for the idea.
+- **Learned tick sizes no longer include crits.** Sizes learned from the damage meter after a fight counted that fight's crit ticks as normal ones, so a lucky fight could make the estimate run high. Crit ticks are now taken out first, as the addon always meant to.
+
 ## v0.11.0
 
 **Restart the game fully after updating** (not just /reload): this version adds a new file.

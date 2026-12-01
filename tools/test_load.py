@@ -1574,6 +1574,7 @@ step("party message with the option off", lambda: H.fire("CHAT_MSG_ADDON", "Does
                                                          "Warlock-Realm"))
 check("  option off: target total unchanged", ns.tracking.targetRemainingDamage()[0], base_damage)
 check("party option is off by default", G.DoesItDieDB.partyDots, False)
+check("count crits is off by default", G.DoesItDieDB.countCrits, False)
 G.DoesItDieDB.partyDots = True
 step("party message with the option on", lambda: (H.update(0.3), H.fire("CHAT_MSG_ADDON", "DoesItDie", PARTY_MSG,
                                                                         "PARTY", "Warlock-Realm")))

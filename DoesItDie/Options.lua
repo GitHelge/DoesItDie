@@ -1075,6 +1075,9 @@ local function buildTabs()
     advanced:checkbox("estimateDuringCast", "Estimate during casting", { tooltip = "Shows a DoT with a cast time "
         .. "while you're still casting it. Once the cast lands the normal estimate takes over; an interrupted or "
         .. "failed cast removes it." })
+    advanced:checkbox("countCrits", "Count crits", { tooltip = "Estimates your DoTs' damage with their usual "
+        .. "crits included (the average) instead of none. Closer on average, but the kill icon can show for a "
+        .. "target that survives when the ticks don't crit." })
     advanced:checkbox("debug", "Echo trace log to chat",
         { tooltip = "Prints each DoT cast, matched tick and estimate to chat." })
     local learned = advanced:action("Learned tick sizes", "View", toggleTickViewer, { tooltip = "What each of your "

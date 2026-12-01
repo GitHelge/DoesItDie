@@ -175,6 +175,7 @@ local DEFAULTS = {
     -- Accuracy
     waitFirstTick = "off",
     estimateDuringCast = true,
+    countCrits = false,  -- the estimate's average with crits instead of without (see CRIT); off: no kill called early
     uiLanguage = "auto", -- the options window's language (Locale.lua): "auto" or a language tag
     -- Nameplates (Nameplates.lua): their own look, since enemy plates are red. Defaults read well on red.
     nameplateMode = "markerIcon",
@@ -436,6 +437,77 @@ local function isWaiting(dot)
     return db.waitFirstTick == "unsure" and dot.unsure
 end
 
+-- Crits. By default the estimate leaves them out (no kill called early): ticks are expected at their normal size,
+-- and the damage meter's totals have the crits taken out before they become a tick size (learnFromMeter). With
+-- "Count crits" on (countCrits, player request), each DoT's remaining damage is its average with crits instead:
+-- times 1 + crit rate x (multiplier - 1). The rate is what was seen for that spell (db.crits[name]: ticks, crits,
+-- from UNIT_COMBAT's CRITICAL flag, which stays readable when amounts are hidden), pulled toward the character
+-- sheet's crit chance until CRIT_PRIOR_TICKS ticks are seen. Multipliers as in Execute.lua (spells 1.5x, physical
+-- 2x); unverified for DoT ticks on Forever.
+local CRIT = { spellMultiplier = 1.5, physicalMultiplier = 2, priorTicks = 10, keepTicks = 200, sheet = {},
+    sheetReadAt = {} }
+
+-- The character sheet's crit chance (0-1) for a school: melee for Physical, else the school's spell crit. Readable
+-- out of combat, so the last readable value is kept for combat. Reread at most every 5 s.
+function CRIT.sheetChance(school)
+    local index = 0 -- melee
+    if school ~= 1 then
+        index = 2 -- Holy, when the mask names nothing else
+        for i = 1, 6 do
+            if school % (2 ^ (i + 1)) >= 2 ^ i then index = i + 1; break end
+        end
+    end
+    local now = GetTime()
+    if not CRIT.sheetReadAt[index] or now - CRIT.sheetReadAt[index] > 5 then
+        CRIT.sheetReadAt[index] = now
+        local ok, chance
+        if index == 0 then
+            ok, chance = pcall(GetCritChance)
+        else
+            ok, chance = pcall(GetSpellCritChance, index)
+        end
+        if ok and not isSecret(chance) and type(chance) == "number" then
+            CRIT.sheet[index] = math.max(0, math.min(100, chance)) / 100
+        end
+    end
+    return CRIT.sheet[index] or 0
+end
+
+function CRIT.multiplier(school)
+    return school == 1 and CRIT.physicalMultiplier or CRIT.spellMultiplier
+end
+
+-- How often this spell's ticks crit (0-1): seen ticks, starting from the sheet's chance.
+function CRIT.rate(name, school)
+    local seen = db.crits and name and db.crits[name]
+    local ticks, crits = seen and seen.ticks or 0, seen and seen.crits or 0
+    local prior = CRIT.priorTicks
+    return (crits + prior * CRIT.sheetChance(school)) / (ticks + prior)
+end
+
+-- A tick of `dot` landed; isCrit nil = its flag wasn't readable (not counted).
+function CRIT.note(dot, isCrit)
+    if isCrit == nil or not dot.name then return end
+    db.crits = db.crits or {}
+    local seen = db.crits[dot.name]
+    if not seen then
+        seen = { ticks = 0, crits = 0 }
+        db.crits[dot.name] = seen
+    end
+    seen.ticks = seen.ticks + 1
+    if isCrit then seen.crits = seen.crits + 1 end
+    if seen.ticks > CRIT.keepTicks then -- old fights fade, so gear changes catch up
+        seen.ticks, seen.crits = seen.ticks / 2, seen.crits / 2
+    end
+end
+
+-- What the remaining damage is multiplied by: 1 unless "Count crits" is on.
+function CRIT.factor(dot)
+    if not db.countCrits then return 1 end
+    return 1 + CRIT.rate(dot.name, dot.school) * (CRIT.multiplier(dot.school) - 1)
+end
+ns.crit = CRIT
+
 -- Real tick sizes from Blizzard's damage meter. Forever hides UNIT_COMBAT amounts in combat (issue #26), so ticks
 -- are matched on school and timing and teach no size. After combat the damage meter's per-spell totals are
 -- readable, so each DoT's total over the ticks counted this combat is its real average tick (Agony's ticks are
@@ -456,8 +528,8 @@ local function tallyFor(dot)
     if not dot.tickKey then return nil end
     local t = combatTally[dot.tickKey]
     if not t then
-        t = { spellID = dot.spellID, name = dot.name, factors = 0, ticks = 0,
-            descTick = dot.total / dot.totalTicks, dots = {} }
+        t = { spellID = dot.spellID, name = dot.name, school = dot.school, factors = 0, ticks = 0,
+            critFactors = 0, unknownFactors = 0, crits = 0, descTick = dot.total / dot.totalTicks, dots = {} }
         combatTally[dot.tickKey] = t
     end
     return t
@@ -476,11 +548,18 @@ local function tallyCast(dot, direct)
     end
 end
 
-local function tallyHiddenTick(dot, factor)
+-- isCrit nil: the tick's crit flag wasn't readable (learnFromMeter then expects the spell's usual crit rate).
+local function tallyHiddenTick(dot, factor, isCrit)
     local t = tallyFor(dot)
     if t then
         t.factors = t.factors + factor
         t.ticks = t.ticks + 1
+        if isCrit then
+            t.critFactors = t.critFactors + factor
+            t.crits = t.crits + 1
+        elseif isCrit == nil then
+            t.unknownFactors = t.unknownFactors + factor
+        end
     end
 end
 
@@ -1258,6 +1337,7 @@ local function recordTick(dot, amount, isCrit, index, now)
     dot.ticksSeen = dot.ticksSeen + 1
     dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = amount, factor, isCrit
     dot.offBeatCandidate = nil
+    CRIT.note(dot, isCrit)
     if not isCrit and amount > 0 then
         dot.tickSum = dot.tickSum + amount / factor
         dot.normalTicks = dot.normalTicks + 1
@@ -1403,7 +1483,8 @@ local function countHiddenTickOnSchedule(dot, index)
     return index
 end
 
-local function onHiddenAmountHit(key, unit, school)
+-- isCrit: the hit's CRITICAL flag, nil when it wasn't readable.
+local function onHiddenAmountHit(key, unit, school, isCrit)
     local dots = dotsByTarget[key]
     if not dots and not armedTrap then return end
     local now = GetTime()
@@ -1465,9 +1546,10 @@ local function onHiddenAmountHit(key, unit, school)
         tickIndex = anchorTick(best, bestIndex, now)
     end
     hit.fed[bestName] = true
-    tallyHiddenTick(best, best.lastTickShape)
-    trace(string.format("TICK %s (amount hidden) on %s (tick %d/%d, expecting %.1f for this tick)%s", bestName,
-        unit, tickIndex, best.totalTicks, expectedTick(best) * best.lastTickShape,
+    tallyHiddenTick(best, best.lastTickShape, isCrit)
+    CRIT.note(best, isCrit)
+    trace(string.format("TICK %s (amount hidden)%s on %s (tick %d/%d, expecting %.1f for this tick)%s", bestName,
+        isCrit and " CRIT" or "", unit, tickIndex, best.totalTicks, expectedTick(best) * best.lastTickShape,
         wasWaiting and ", now shown" or ""))
     if wasWaiting then return key end
 end
@@ -1520,7 +1602,12 @@ local function learnFromMeter(spells, counted)
             for _, dot in ipairs(t.dots) do
                 if not dot.avoided and dot.directPart then direct = direct + dot.directPart end
             end
-            local ratio = total / (direct + t.descTick * t.factors)
+            -- Crits out (see CRIT): each crit tick counts as its multiplier's worth of normal ticks, so the size
+            -- learned is a normal tick's. Ticks whose crit flag was unreadable count at the spell's usual rate.
+            local extra = CRIT.multiplier(t.school) - 1
+            local critFactors = (t.critFactors or 0)
+                + (t.unknownFactors or 0) * CRIT.rate(t.name, t.school)
+            local ratio = total / (direct + t.descTick * (t.factors + critFactors * extra))
             if ratio < LEARN_RATIO_MIN or ratio > LEARN_RATIO_MAX then
                 trace(string.format("LEARN %s skipped: meter %d over %d tick(s) is %.2fx the description", name,
                     total, t.ticks, ratio))
@@ -1533,8 +1620,10 @@ local function learnFromMeter(spells, counted)
                 db.tickWeights[key] = weight + t.factors
                 dropSnapshots(key)
                 learned = learned + 1
-                trace(string.format("LEARN %s: meter %d over %d tick(s)%s = %.1f per tick (description %.1f), saved %.1f",
-                    name, total, t.ticks, direct > 0 and " minus upfront hit" or "", tick, t.descTick, db.ticks[key]))
+                trace(string.format("LEARN %s: meter %d over %d tick(s)%s%s = %.1f per tick (description %.1f), saved %.1f",
+                    name, total, t.ticks, direct > 0 and " minus upfront hit" or "",
+                    critFactors > 0 and string.format(", %d crit(s) out", t.crits or 0) or "", tick, t.descTick,
+                    db.ticks[key]))
             end
         end
     end
@@ -1553,7 +1642,9 @@ local function onUnitCombat(unit, action, flag, amount, school)
     if AVOIDED_ACTIONS[action] then return onAvoided(key, action, school) end
     if action == "WOUND" or absorbed then onHit(key, school) end
     if isSecret(amount) and not isSecret(school) and type(school) == "number" then
-        return onHiddenAmountHit(key, unit, school)
+        local isCrit
+        if not isSecret(flag) then isCrit = flag == "CRITICAL" end
+        return onHiddenAmountHit(key, unit, school, isCrit)
     end
     if isSecret(amount) or isSecret(school) or type(amount) ~= "number" then return end
     local isCrit = not isSecret(flag) and flag == "CRITICAL"
@@ -1693,12 +1784,13 @@ end
 local function remainingDamage(dot)
     if dot.nextTickAt > dot.expiresAt + dot.interval / 2 then return 0 end
     local ticksLeft = math.floor((dot.expiresAt - dot.nextTickAt) / dot.interval + 0.5) + 1
-    if not dot.shape then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) end
+    local crits = CRIT.factor(dot)
+    if not dot.shape then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) * crits end
     local average, total = expectedTick(dot), 0
     for number = math.max(1, dot.totalTicks - ticksLeft + 1), dot.totalTicks do
         total = total + average * tickShape(dot, number)
     end
-    return total
+    return total * crits
 end
 
 -- Remaining damage per DoT on a mob (by unitKey), oldest application first. DoTs still waiting for their first
@@ -1794,6 +1886,7 @@ function ns.resetLearnedTicks()
     if db.tickWeights then wipe(db.tickWeights) end
     if ns.forgetExecuteLearning then ns.forgetExecuteLearning() end
     if db.immune then wipe(db.immune) end
+    if db.crits then wipe(db.crits) end
     dropSnapshots()
     print(T("Learned tick sizes cleared."))
 end
