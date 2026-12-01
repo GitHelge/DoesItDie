@@ -211,20 +211,13 @@ for i = 1, MAX_SEGMENTS do
     bar:SetStatusBarColor(0, 0, 0, 0)
     local fillEnd = bar:GetStatusBarTexture()
 
+    -- Anchored in setFillDirection (which end the marker fills from).
     local texture = fillLayer:CreateTexture(nil, "ARTWORK", nil, 1)
-    if i == 1 then
-        texture:SetPoint("TOPLEFT", remainingBar, "TOPLEFT")
-    else
-        texture:SetPoint("TOPLEFT", segments[i - 1].fillEnd, "TOPRIGHT")
-    end
-    texture:SetPoint("BOTTOMRIGHT", fillEnd, "BOTTOMRIGHT")
     texture:Hide()
 
     local divider = fillLayer:CreateTexture(nil, "OVERLAY", nil, 1)
     divider:SetColorTexture(0, 0, 0, 0.85)
     divider:SetWidth(1)
-    divider:SetPoint("TOP", fillEnd, "TOPRIGHT")
-    divider:SetPoint("BOTTOM", fillEnd, "BOTTOMRIGHT")
     divider:Hide()
 
     segments[i] = { bar = bar, fillEnd = fillEnd, texture = texture, divider = divider, target = 0, shown = 0 }
@@ -352,9 +345,7 @@ local spark = sparkLayer:CreateTexture(nil, "OVERLAY")
 spark:SetTexture(TEXTURE_DIR .. "Spark")
 spark:SetBlendMode("ADD")
 spark:SetWidth(14)
-spark:SetPoint("TOP", span, "TOPRIGHT", 0, 7)
-spark:SetPoint("BOTTOM", span, "BOTTOMRIGHT", 0, -7)
-spark:SetAlpha(0)
+spark:SetAlpha(0) -- anchored in setFillDirection
 
 local sparkPunch = spark:CreateAnimationGroup()
 do
@@ -389,6 +380,36 @@ end
 
 local label = remainingBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 
+-- Which end the marker fills from (targetFillDirection). Left to right covers the last damage-worth of a bar that
+-- drains to the left (Blizzard's); reversed, the right end of one that drains to the right (EllesmereUI's reversed
+-- fill; CurseForge request, 2026-12-01). The segments, dividers and spark follow; the gradient fill and the shine
+-- read fillReversed in applyAppearance.
+local fillReversed
+local function setFillDirection(reversed)
+    if fillReversed == reversed then return end
+    fillReversed = reversed
+    local near, far = reversed and "RIGHT" or "LEFT", reversed and "LEFT" or "RIGHT"
+    remainingBar:SetReverseFill(reversed)
+    for i, segment in ipairs(segments) do
+        segment.bar:SetReverseFill(reversed)
+        local texture, divider, fillEnd = segment.texture, segment.divider, segment.fillEnd
+        texture:ClearAllPoints()
+        if i == 1 then
+            texture:SetPoint("TOP" .. near, remainingBar, "TOP" .. near)
+        else
+            texture:SetPoint("TOP" .. near, segments[i - 1].fillEnd, "TOP" .. far)
+        end
+        texture:SetPoint("BOTTOM" .. far, fillEnd, "BOTTOM" .. far)
+        divider:ClearAllPoints()
+        divider:SetPoint("TOP", fillEnd, "TOP" .. far)
+        divider:SetPoint("BOTTOM", fillEnd, "BOTTOM" .. far)
+    end
+    spark:ClearAllPoints()
+    spark:SetPoint("TOP", span, "TOP" .. far, 0, 7)
+    spark:SetPoint("BOTTOM", span, "BOTTOM" .. far, 0, -7)
+end
+setFillDirection(false)
+
 -- Pushes the options onto the widgets, but only when one of them changed since the last call, so it
 -- can run on every refresh and option changes still show up immediately.
 local APPEARANCE_KEYS = {
@@ -420,7 +441,7 @@ end
 local function applyAppearance()
     local parts = {}
     for i, key in ipairs(APPEARANCE_KEYS) do parts[i] = tostring(db[key]) end
-    local signature = table.concat(parts, "|")
+    local signature = table.concat(parts, "|") .. "|" .. tostring(fillReversed)
     if signature == appliedSignature then return end
     appliedSignature = signature
 
@@ -471,7 +492,13 @@ local function applyAppearance()
         fillTex:SetVertTile(fill.tiled or false)
         if fill.gradient and CreateColor then
             fillTex:SetVertexColor(1, 1, 1, 1)
-            fillTex:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(r, g, b, a))
+            -- Faint at the bar's end, strong where the health runs out.
+            local faint, strong = CreateColor(r, g, b, 0), CreateColor(r, g, b, a)
+            if fillReversed then
+                fillTex:SetGradient("HORIZONTAL", strong, faint)
+            else
+                fillTex:SetGradient("HORIZONTAL", faint, strong)
+            end
         else
             fillTex:SetVertexColor(r, g, b, a)
         end
@@ -529,13 +556,20 @@ local function applyAppearance()
     spark:SetVertexColor(math.min(1, r + 0.4), math.min(1, g + 0.4), math.min(1, b + 0.4), 1)
     spark:SetShown(db.showSpark)
 
-    -- Shine sweep: starts just left of the bar, crosses it, then waits out the rest of the interval.
+    -- Shine sweep: starts just outside the bar's end the marker fills from, crosses it, then waits out the rest of
+    -- the interval.
     shineSweep:Stop()
     if db.showShine and healthBar then
         shine:ClearAllPoints()
-        shine:SetPoint("TOPRIGHT", healthBar, "TOPLEFT")
-        shine:SetPoint("BOTTOMRIGHT", healthBar, "BOTTOMLEFT")
-        shineMove:SetOffset(healthBarWidth() + SHINE_WIDTH, 0)
+        if fillReversed then
+            shine:SetPoint("TOPLEFT", healthBar, "TOPRIGHT")
+            shine:SetPoint("BOTTOMLEFT", healthBar, "BOTTOMRIGHT")
+            shineMove:SetOffset(-(healthBarWidth() + SHINE_WIDTH), 0)
+        else
+            shine:SetPoint("TOPRIGHT", healthBar, "TOPLEFT")
+            shine:SetPoint("BOTTOMRIGHT", healthBar, "BOTTOMLEFT")
+            shineMove:SetOffset(healthBarWidth() + SHINE_WIDTH, 0)
+        end
         shineMove:SetStartDelay(math.max(0, db.shineInterval - SHINE_DURATION))
         shine:Show()
         shineSweep:Play()
@@ -938,12 +972,30 @@ local function targetIsDead()
     return ok and not isSecret(dead) and dead
 end
 
+-- The direction setting, with auto following the attached health bar's own reverse fill when it can be read. The
+-- preview's mock bar is turned to match the setting, as on the focus preview.
+local function wantsReversed()
+    local direction = db.targetFillDirection
+    if previewHost and previewHost.healthBar and previewHost.healthBar.SetReverseFill then
+        previewHost.healthBar:SetReverseFill(direction == "rightToLeft")
+    end
+    if direction == "rightToLeft" then return true end
+    if direction == "leftToRight" or not (healthBar and healthBar.GetReverseFill) then return false end
+    local ok, reversed = pcall(healthBar.GetReverseFill, healthBar)
+    return ok and not isSecret(reversed) and reversed == true
+end
+
 local updateErrorShown = false
 local lastTracedDamage
 local function refresh()
     local now = GetTime()
     ns.tracking.housekeep(now)
     recheckAttach(now)
+    local reversed = wantsReversed()
+    if reversed ~= fillReversed then
+        trace("FILL target marker fills from the " .. (reversed and "right" or "left"))
+        setFillDirection(reversed)
+    end
     applyAppearance()
 
     if skullTestUntil and now < skullTestUntil then

@@ -1089,7 +1089,7 @@ local function buildTabs()
     advanced:gap()
     advanced:frame("customHealthBar", "Target health bar", "bar", { tooltip = "For unit frame addons that replace "
         .. "Blizzard's target frame. Target something, click Pick, then click its health bar. Or type the frame's "
-        .. "name (/fstack shows it). The bar must fill left to right. Leave empty for Blizzard's, or "
+        .. "name (/fstack shows it). The bar must fill sideways. Leave empty for Blizzard's, or "
         .. "EllesmereUI's when it shows its own target frame." })
     advanced:frame("customIconAnchor", "Kill icon spot", "anchor", { tooltip = "Where the kill icon is centered "
         .. "(e.g. the custom frame's portrait). Empty: Blizzard's portrait, or EllesmereUI's when its target frame "
@@ -1097,6 +1097,9 @@ local function buildTabs()
         .. "Fine-tune with the offsets on the Kill icon tab." })
     advanced:info("Health bar in use", function() return (ns.attachStatus()) end)
     advanced:info("Kill icon in use", function() return select(2, ns.attachStatus()) end)
+    advanced:choice("targetFillDirection", "Target marker fills", lists.plateFillDirections, { tooltip = "Which "
+        .. "end of the target's health bar the marker covers. Choose From the right if your target frame's health "
+        .. "drains to the right (EllesmereUI can reverse it)." })
     -- Custom focus frame (Focus.lua; its look is on the Focus tab).
     advanced:gap()
     advanced:frame("customFocusHealthBar", "Focus health bar", "bar", { tooltip = "For unit frame addons that "

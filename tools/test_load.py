@@ -998,6 +998,23 @@ check("  kill icon on its portrait", ns.attachStatus()[1], "EllesmereUI's portra
 check("    and attached there", "ATTACH portrait: EllesmereUIPortrait" in last_attach(), True)
 
 
+def eui_reverse(reversed, direction="auto"):
+    def run():
+        eui_target_bar.SetReverseFill(eui_target_bar, reversed)
+        G.DoesItDieDB.targetFillDirection = direction
+        H.update(0.2)
+    return run
+
+
+check("  marker fills from the left", G.DoesItDieRemaining.reverseFill is True, False)
+step("EllesmereUI's target health drains to the right", eui_reverse(True))
+check("  marker fills from the right too", G.DoesItDieRemaining.reverseFill, True)
+step("  Advanced: Target marker fills = From the left", eui_reverse(True, "leftToRight"))
+check("  marker fills from the left", G.DoesItDieRemaining.reverseFill, False)
+step("  back to auto, EllesmereUI's fill back to normal", eui_reverse(False))
+check("  marker fills from the left", G.DoesItDieRemaining.reverseFill, False)
+
+
 def portraits_off():
     lua.execute("EllesmereUIUnitFrames_Target.Portrait:GetParent():Hide()")
     H.fire("PLAYER_TARGET_CHANGED")
