@@ -96,6 +96,13 @@ Consequences for the design:
    A `UNIT_AURA` on the target while it's armed previews it there (`startTrapPreview`), dropped when no first tick
    follows. Only within the trap's minute, and once per mob per trap: a pet's debuff (Demoralizing Screech every
    10s) otherwise flashed the trap's damage on the mob being fought.
+   **Nature's Grasp** (`GRASP`) arms like a trap: the buff, not the player, casts its Entangling Roots on the next
+   mob that strikes you in melee. The next Physical WOUND/ABSORB/BLOCK on `"player"` (UNIT_COMBAT) is the trigger:
+   the roots show on the target at once (`trapPreview`) and the Nature tick one interval later confirms them there,
+   or starts them on the mob that takes it. Nature hits alone never spring it (Wrath, Moonfire). Sized from the
+   tooltip's "(Rank N)" Entangling Roots (Classic cast IDs, so it shares learned sizes; else the roots the buff casts,
+   else the highest rank by name); breaks like cast roots; the meter learns nothing from it (`combatUntracked`).
+   Charges ("next N melee attacks") and the 45 s buff are read from its tooltip. Unverified in-game (2026-12-01).
    **Channels** (Drain Life, Drain Soul, Mind Flay, Arcane Missiles; `channel` in `DoesItDie.lua`): the cast makes a
    DoT as usual, and the player's own `UNIT_SPELLCAST_CHANNEL_START/UPDATE/STOP` follow it. At start,
    `UnitChannelInfo("player")`'s start and end replace the cast's timing and the tooltip's tick count is spread over
@@ -238,7 +245,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
     `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
     were read right.
-  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 106 and
+  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 107 and
     `Display.lua` 104; features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
     (`lupa.lua51`), so going over fails it.
