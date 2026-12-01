@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Druids: Entangling Roots leaves the marker when the root breaks.** The root and its damage are the same effect, so a break stops the rest of the ticks, but the marker kept counting them until the spell would have ended. It now clears when the next tick doesn't land, within about 3 seconds. A Roots tick still keeps it up.
+- **Move the execute icon on nameplates.** It always sat right of the health bar, where some nameplate addons (Plater) draw over it. The Kill icon tab now has a position (right, left or above the bar) and horizontal and vertical offsets for it. Thanks to tuwzz for the report.
 
 ## v0.11.0
 
