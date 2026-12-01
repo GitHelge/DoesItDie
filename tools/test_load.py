@@ -329,11 +329,12 @@ SCROLL_TEST = lua.eval("""function(frames, label, visible)
         tostring(atEnd == math.max(0, content.height - visible)), tostring(offset == 0))
 end""")
 for tab, fits in (("Kill icon", True), ("Marker", True), ("Effects", True), ("Text", True), ("Nameplates", False),
-                  ("Focus", False), ("Advanced", True)):
+                  ("Focus", False), ("Advanced", False)):
     H.clickText(tab)
-    want = ("fits=true bar=false scrolled=false sliderMoved=%s end=true back=true"
-            % ("nil" if tab == "Advanced" else "true") if fits else
-            "fits=false bar=true scrolled=true sliderMoved=false end=true back=true")
+    # Advanced has no slider; with Count crits and the target fill direction its rows no longer fit.
+    noSlider = "nil" if tab == "Advanced" else None
+    want = ("fits=true bar=false scrolled=false sliderMoved=%s end=true back=true" % (noSlider or "true") if fits else
+            "fits=false bar=true scrolled=true sliderMoved=%s end=true back=true" % (noSlider or "false"))
     check(f"  {tab} tab page {'fits' if fits else 'scrolls'}", SCROLL_TEST(G.frames, tab, 548 - 52 - 10 - 80), want)
 
 
