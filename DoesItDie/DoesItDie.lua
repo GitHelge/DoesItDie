@@ -100,10 +100,18 @@ local STACKING_DOTS = { ["Lacerate"] = { cap = 5, class = "DRUID" }, ["Scorpid P
 -- one ("You may only have 1 target Rooted at a time") the same way: the old mob's next tick doesn't come.
 local BREAKABLE_ROOTS = { ["Entangling Roots"] = true }
 
+-- Debuffs the player puts on a mob that increase the damage of some of their DoTs on it. Bonus and duration are read
+-- from the spell's description when possible (falling back to the defaults below for non-English clients). `affects`
+-- is a name-keyed table in NAME_TABLES too, so localized spell names match through Locale.lua.
+local HEMORRHAGE_AFFECTS = { ["Garrote"] = true, ["Rupture"] = true }
+local DAMAGE_AMPLIFIERS = {
+    ["Hemorrhage"] = { bonus = 0.15, duration = 15, affects = HEMORRHAGE_AFFECTS, class = "ROGUE" },
+}
+
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
-    STACKING_DOTS, BREAKABLE_ROOTS }
+    STACKING_DOTS, BREAKABLE_ROOTS, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -405,6 +413,17 @@ local function parseDirectPart(desc)
     return nil
 end
 
+local function parseAmplifier(desc, spec)
+    local bonus, duration = spec.bonus, spec.duration
+    if type(desc) == "string" and not isSecret(desc) then
+        local pct = tonumber(desc:match("(%d+)%%%s+increased"))
+        if pct and pct > 0 and pct <= 100 then bonus = pct / 100 end
+        local secs = tonumber(desc:match("[Ll]asts (%d+%.?%d*) sec"))
+        if secs and secs > 0 then duration = secs end
+    end
+    return 1 + bonus, duration
+end
+
 ---------------------------------------------------------------------------
 -- DoT tracking
 ---------------------------------------------------------------------------
@@ -434,6 +453,26 @@ local function tickShape(dot, number)
     if not shape then return stacks end
     local i = math.ceil(math.min(math.max(number, 1), dot.totalTicks) / dot.totalTicks * #shape)
     return shape[math.max(1, math.min(i, #shape))] * stacks
+end
+
+-- Active damage-amplifying debuffs per mob: targetKey -> { [spellName] = { name, factor, affects, appliedAt, expiresAt } }.
+local ampsByTarget = {}
+local lastAmpCast    -- { key, name, amp, previous, at, landedAt }: amplifier cast whose outcome isn't known yet
+
+local function ampFactor(key, dotName, when)
+    local amps = key and dotName and ampsByTarget[key]
+    if not amps then return 1 end
+    local factor = 1
+    for _, amp in pairs(amps) do
+        if amp.affects[dotName] and when <= amp.expiresAt then
+            factor = factor * amp.factor
+        end
+    end
+    return factor
+end
+
+local function tickMultiplier(dot, number, when)
+    return tickShape(dot, number) * ampFactor(dot.targetKey, dot.name, when)
 end
 
 -- A waiting DoT doesn't count toward the marker until its first tick lands (see WAIT_MODES).
@@ -819,6 +858,20 @@ local function onAvoided(key, action, school)
         end
         lastBuilder = nil
     end
+    if lastAmpCast and lastAmpCast.key == key then
+        if now - lastAmpCast.at > OUTCOME_WINDOW then
+            lastAmpCast = nil
+        elseif not lastAmpCast.landedAt then
+            local amps = ampsByTarget[key]
+            if amps and amps[lastAmpCast.name] == lastAmpCast.amp then
+                amps[lastAmpCast.name] = lastAmpCast.previous
+                if next(amps) == nil then ampsByTarget[key] = nil end
+                trace(string.format("AVOID %s (school %s) right after %s; %s", action, tostring(school),
+                    lastAmpCast.name, lastAmpCast.previous and "keeping the earlier one" or "dropped"))
+            end
+            lastAmpCast = nil
+        end
+    end
     if lastDotCast and lastDotCast.key == key then
         if now - lastDotCast.at > OUTCOME_WINDOW then
             lastDotCast = nil
@@ -845,6 +898,7 @@ local function onHit(key, school)
         lastOutcome.immune = prior
     end
     if lastBuilder and lastBuilder.key == key then lastBuilder = nil end
+    if lastAmpCast and lastAmpCast.key == key and not lastAmpCast.landedAt then lastAmpCast.landedAt = now end
     -- UNIT_COMBAT can hand out a secret school; this runs before the amount/school guard, so never compare it.
     local schoolKnown = not isSecret(school)
     if lastDotCast and lastDotCast.key == key and not lastDotCast.landedAt
@@ -911,6 +965,7 @@ local function newDot(spellID, tickKey, name, total, school, duration, statedInt
     return {
         spellID = spellID,
         tickKey = tickKey,
+        name = name,
         -- The size learned before this cast: a same-slot collision is judged against it, not against the value
         -- the disputed tick just wrote (referenceTickSize).
         learnedAtApply = tickKey and db.ticks[tickKey] or nil,
@@ -995,6 +1050,25 @@ local function onPlayerCast(spellID, castGUID)
         if armedTrap and desc:find("Fire trap") then armedTrap = nil end
     end
     if IGNORED_SPELLS[name] then return end
+    local ampSpec = DAMAGE_AMPLIFIERS[name]
+    if ampSpec and ampSpec.class and select(2, UnitClass("player")) ~= ampSpec.class then ampSpec = nil end
+    if ampSpec and key then
+        local avoided = avoidJustBefore(key)
+        if avoided then
+            trace(string.format("AVOID %s right before %s; skipped", avoided.action, name))
+        else
+            local now = GetTime()
+            local factor, ampDuration = parseAmplifier(desc, ampSpec)
+            ampsByTarget[key] = ampsByTarget[key] or {}
+            local previous = ampsByTarget[key][name]
+            local amp = { name = name, factor = factor, affects = ampSpec.affects,
+                appliedAt = now, expiresAt = now + ampDuration }
+            ampsByTarget[key][name] = amp
+            lastAmpCast = { key = key, name = name, amp = amp, previous = previous, at = now }
+            trace(string.format("AMP %s (id %d): x%.2f for %gs%s", name, spellID, factor, ampDuration,
+                key ~= unitKey("target") and (" on " .. tostring(key) .. ", the target when sent") or ""))
+        end
+    end
     local isFinisher = isFinisherDescription(desc)
     local comboPoints, comboSource
     if isFinisher then comboPoints, comboSource = comboPointsForCast() end
@@ -1033,6 +1107,7 @@ local function onPlayerCast(spellID, castGUID)
     dotsByTarget[key] = dotsByTarget[key] or {}
     local previous = dotsByTarget[key][name]
     local dot = newDot(spellID, tickKey, name, total, school, duration, statedInterval, now)
+    dot.targetKey = key
     local stacking = STACKING_DOTS[name]
     if stacking and stacking.class and select(2, UnitClass("player")) ~= stacking.class then stacking = nil end
     if previous and stacking then stackOnto(dot, previous, stacking.cap) end
@@ -1105,6 +1180,7 @@ local function onCastStart(castGUID, spellID)
     if not key then return end
     local now = GetTime()
     local dot = newDot(spellID, spellID, name, total, school, duration, statedInterval, now)
+    dot.targetKey = key
     local learned = db.ticks[spellID]
     dot.unsure = not learned
     dot.provisional = true
@@ -1145,7 +1221,7 @@ local function distanceToExpectedTick(dot, now)
     return math.abs(now - (anchor + k * dot.interval)), k
 end
 
-local function plausibleTickAmount(dot, amount, isCrit, number)
+local function plausibleTickAmount(dot, amount, isCrit, number, now)
     local known, tolerance
     if dot.normalTicks > 0 then
         known, tolerance = dot.tickSum / dot.normalTicks, TICK_AMOUNT_TOLERANCE
@@ -1153,7 +1229,7 @@ local function plausibleTickAmount(dot, amount, isCrit, number)
         known, tolerance = dot.tickKey and db.ticks[dot.tickKey], FIRST_TICK_AMOUNT_TOLERANCE
     end
     if not known then return true end
-    known = known * tickShape(dot, number)
+    known = known * tickMultiplier(dot, number, now)
     if isCrit then
         return amount >= known * CRIT_MIN_RATIO - 1 and amount <= known * CRIT_MAX_RATIO + 1
     end
@@ -1236,7 +1312,7 @@ local function tryRelearn(dot, name, amount, isCrit, index, distance, now)
     local freshSlot = not dot.firstTickAt or index > dot.lastTickIndex
     if isCrit or amount <= 0 or not freshSlot or distance > window then return false end
     local previous = dot.offBeatCandidate
-    local factor = tickShape(dot, tickNumberAt(dot, now))
+    local factor = tickMultiplier(dot, tickNumberAt(dot, now), now)
     local average = amount / factor
     dot.offBeatCandidate = { index = index, amount = amount, average = average, at = now }
     if not previous or index ~= previous.index + 1
@@ -1261,7 +1337,7 @@ end
 
 -- Counts a hit as the DoT's tick in slot `index`. Returns the tick's number (1 = first) and shape factor.
 local function recordTick(dot, amount, isCrit, index, now)
-    local factor = tickShape(dot, tickNumberAt(dot, now))
+    local factor = tickMultiplier(dot, tickNumberAt(dot, now), now)
     if dot.ticksSeen == 0 then forgetImmune(dot) end
     dot.ticksSeen = dot.ticksSeen + 1
     dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = amount, factor, isCrit
@@ -1286,8 +1362,9 @@ local function springTrap(key, unit, amount, school, isCrit, now)
     if now < trap.placedAt + trap.interval - TICK_MATCH_WINDOW then return false end
     local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
         trap.interval, now - trap.interval)
+    dot.targetKey = key
     if db.ticks[trap.spellID] then
-        if not plausibleTickAmount(dot, amount, isCrit, 1) then return false end
+        if not plausibleTickAmount(dot, amount, isCrit, 1, now) then return false end
     else
         local share = trap.total / dot.totalTicks
         local low, high = share * 0.5, share * 2.5
@@ -1464,7 +1541,7 @@ local function onHiddenAmountHit(key, unit, school)
     local wasWaiting = isWaiting(best)
     if best.ticksSeen == 0 then forgetImmune(best) end
     best.ticksSeen = best.ticksSeen + 1
-    best.lastTickAmount, best.lastTickShape, best.lastTickCrit = 0, tickShape(best, tickNumberAt(best, now)), false
+    best.lastTickAmount, best.lastTickShape, best.lastTickCrit = 0, tickMultiplier(best, tickNumberAt(best, now), now), false
     best.offBeatCandidate = nil
     local tickIndex
     if school == 1 and not best.firstTickAt then
@@ -1579,7 +1656,7 @@ local function onUnitCombat(unit, action, flag, amount, school)
     local candidates = 0
     for name, dot in pairs(dots) do
         if not lastCombatFed[name] and dot.school == school
-            and (zeroAbsorb or plausibleTickAmount(dot, amount, isCrit, tickNumberAt(dot, now))) then
+            and (zeroAbsorb or plausibleTickAmount(dot, amount, isCrit, tickNumberAt(dot, now), now)) then
             local distance, index = distanceToExpectedTick(dot, now)
             local window = dot.firstTickAt and TICK_MATCH_WINDOW_ANCHORED or TICK_MATCH_WINDOW
             -- Each tick slot takes one hit: a second hit near an already-matched tick is someone else's.
@@ -1616,7 +1693,7 @@ local function onUnitCombat(unit, action, flag, amount, school)
             local dot = preview.dot
             local reached = distanceToExpectedTick(dot, now)
             trapPreview = nil
-            if reached <= TICK_MATCH_WINDOW and plausibleTickAmount(dot, amount, isCrit, 1) then
+            if reached <= TICK_MATCH_WINDOW and plausibleTickAmount(dot, amount, isCrit, 1, now) then
                 armedTrap = nil
                 dotsByTarget[key] = dotsByTarget[key] or {}
                 dotsByTarget[key][dot.name] = dot
@@ -1697,6 +1774,15 @@ local function housekeep(now)
         end
         if next(dots) == nil then dotsByTarget[key] = nil end
     end
+    for key, amps in pairs(ampsByTarget) do
+        for name, amp in pairs(amps) do
+            if now > amp.expiresAt + TICK_MATCH_WINDOW then
+                amps[name] = nil
+                trace("EXPIRE " .. name)
+            end
+        end
+        if next(amps) == nil then ampsByTarget[key] = nil end
+    end
     if castInProgress then
         if castInProgress.stoppedAt and now - castInProgress.stoppedAt > CAST_STOP_GRACE then
             dropCastInProgress("stopped without succeeding")
@@ -1709,10 +1795,14 @@ end
 local function remainingDamage(dot)
     if dot.nextTickAt > dot.expiresAt + dot.interval / 2 then return 0 end
     local ticksLeft = math.floor((dot.expiresAt - dot.nextTickAt) / dot.interval + 0.5) + 1
-    if not dot.shape then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) end
+    local hasAmps = dot.targetKey and ampsByTarget[dot.targetKey] ~= nil
+    if not dot.shape and not hasAmps then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) end
     local average, total = expectedTick(dot), 0
-    for number = math.max(1, dot.totalTicks - ticksLeft + 1), dot.totalTicks do
-        total = total + average * tickShape(dot, number)
+    local first = math.max(1, dot.totalTicks - ticksLeft + 1)
+    for offset = 0, ticksLeft - 1 do
+        local number = first + offset
+        local tickAt = dot.nextTickAt + offset * dot.interval
+        total = total + average * tickMultiplier(dot, number, tickAt)
     end
     return total
 end
@@ -1878,7 +1968,7 @@ local function onPetCast(spellID, ok, name, desc)
     dotsByTarget[key] = dotsByTarget[key] or {}
     local previous = dotsByTarget[key][name]
     local dot = newDot(spellID, spellID, name, total, school, duration, statedInterval, now)
-    dot.name = name
+    dot.targetKey = key
     if previous then stackOnto(dot, previous, stacking.cap) end
     dotsByTarget[key][name] = dot
     -- Pet casts don't go through the avoid path (avoidJustBefore/removeAvoidedDot): a dodged poison still adds a
@@ -1956,6 +2046,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
 
     elseif event == "PLAYER_TARGET_CHANGED" then
         dotsByTarget.target = nil -- only used when the target's GUID is secret
+        ampsByTarget.target = nil
         resetComboCount() -- combo points belong to the target they were built on
         dropCastInProgress("target changed")
         ns.display.forgetTracedDamage()
@@ -1991,11 +2082,15 @@ frame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "NAME_PLATE_UNIT_ADDED" or event == "NAME_PLATE_UNIT_REMOVED" then
         -- A plate token goes to the next mob that gets a plate: DoTs keyed by it belonged to the old one.
         local token = ...
-        if type(token) == "string" and not isSecret(token) and dotsByTarget["plate:" .. token] then
-            dotsByTarget["plate:" .. token] = nil
-            trace("PLATE " .. token .. (event == "NAME_PLATE_UNIT_REMOVED" and " removed" or " reused")
-                .. ": its DoTs were for the mob it showed before")
-            ns.refresh()
+        if type(token) == "string" and not isSecret(token) then
+            local plateKey = "plate:" .. token
+            ampsByTarget[plateKey] = nil
+            if dotsByTarget[plateKey] then
+                dotsByTarget[plateKey] = nil
+                trace("PLATE " .. token .. (event == "NAME_PLATE_UNIT_REMOVED" and " removed" or " reused")
+                    .. ": its DoTs were for the mob it showed before")
+                ns.refresh()
+            end
         end
 
     elseif event == "UNIT_AURA" then

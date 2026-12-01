@@ -159,6 +159,13 @@ Consequences for the design:
    starts a fresh one, so a new pull can't mix in; the meter read is one pcall with `canaccesstable` on every row,
    retried for up to 10 s while empty or secret. Verified in-game (2026-11-05, warlock): after combat, Current gave readable per-spell totals for
    Corruption, Bane of Agony and Immolate, with every tick of the fight counted as hidden.
+   **Damage-amplifying debuffs** (`DAMAGE_AMPLIFIERS`, e.g. Rogue **Hemorrhage**, +15% to Garrote and Rupture for 15 s):
+   tracked per mob (`ampsByTarget`) from the player's casts, with the same `avoidJustBefore` / `OUTCOME_WINDOW` drop
+   handling as builders and DoTs (a dodged/missed recast restores the earlier debuff). `tickMultiplier` combines
+   `tickShape` with any active amplifier covering a tick's time (`when <= amp.expiresAt`), so remaining damage
+   updates immediately when Hemorrhage is applied or refreshed, only ticks landing before Hemorrhage expires get the
+   bonus, and both readable ticks and `learnFromMeter` divide the multiplier out so `db.ticks` stays an unbuffed
+   baseline. Verified in-game (2026-11-30, Subtlety Rogue): Garrote and Rupture markers widen when Hemorrhage is applied.
 5. **Mob keys:** DoTs are kept per mob by GUID. In instances creature GUIDs are reportedly secret (PR #8), so a
    mob with a nameplate is keyed `plate:nameplateN` instead (`plateTokenFor`: the token stays the mob's while its
    plate is up; `NAME_PLATE_UNIT_ADDED/REMOVED` drop that key's DoTs before the token goes to another mob). With
