@@ -98,6 +98,9 @@ local SPELLS = {
     [24] = { "Immolate", "Burns the enemy for 1,050 Fire damage and then an additional 400 Fire damage over 15 sec." },
     [25] = { "Scorpid Poison", "Stings an enemy for 10 Nature damage over 10 sec. Effect can stack up to 5 times." },
     [26] = { "Entangling Roots", "Roots the target in place and causes 90 Nature damage over 18 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
+    [31] = { "Nature's Grasp", "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots (Rank 2). Castable while shapeshifted. Lasts 45 sec." },
+    [32] = { "Nature's Grasp", "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots (Rank 9). Lasts 45 sec." },
+    [1062] = { "Entangling Roots", "Roots the target in place and causes 45 Nature damage over 15 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
@@ -1095,6 +1098,48 @@ sim.reset(); sim.cast(26); sim.target("other"); sim.advance(10)
 check("Roots on a mob we can't see: kept through the ticks we missed", sim.markerOn("mob"), "45 dmg")
 sim.target("mob"); sim.advance(0.2)
 check("  coming back doesn't clear it", sim.markerOn("mob"), "45 dmg")
+
+# Player feedback (druid, 2026-12-01): roots from Nature's Grasp never showed. The buff casts them on the next mob
+# that strikes you in melee, with no cast event: armed on casting it, triggered by the melee hit on the player, shown
+# on the target at once, confirmed by the Nature tick one interval later (45 over 15s: 5 ticks of 9).
+def melee_on_player(action="WOUND", school=1): return sim.raw("player", action, 0, school)
+sim.reset(); sim.cast(31)
+check("Nature's Grasp cast: nothing shown yet", sim.marker(), "0 dmg from 0 DoT(s)")
+check("  armed with rank 2's roots", "GRASP Nature's Grasp (id 31) armed: roots id 1062, 45 dmg over 15s" in sim.log(), True)
+sim.advance(4); sim.hiddenHit(8)
+check("  a Nature hit (Wrath) before any melee hit doesn't spring it", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.advance(2)
+check("  a melee hit on you: roots shown on the target (and flashes)", melee_on_player(), "mob")
+check("  the whole 45", sim.marker(), "45 dmg from 1 DoT(s)")
+sim.advance(3); sim.hiddenHit(8)
+check("  first tick one interval later confirms it", sim.marker(), "36 dmg from 1 DoT(s)")
+for _ in range(3):
+    sim.advance(3); sim.hiddenHit(8)
+check("  later ticks match", sim.marker(), "9 dmg from 1 DoT(s)")
+sim.advance(3.5)
+check("  a tick that doesn't come breaks it like cast roots", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.advance(5); melee_on_player()
+check("  one charge: the next melee hit doesn't root again", sim.marker(), "0 dmg from 0 DoT(s)")
+
+sim.reset(); sim.plate("nameplate1", "B"); sim.cast(31); sim.advance(2); melee_on_player()
+sim.advance(3); sim.hiddenHit(8, "nameplate1")
+check("Grasp roots ticking on another mob: started there", sim.markerOn("B"), "36 dmg")
+sim.advance(1)
+check("  the target's preview is gone", sim.marker(), "0 dmg from 0 DoT(s)")
+
+sim.reset(); sim.cast(31); sim.advance(2); melee_on_player("DODGE"); melee_on_player("WOUND", 4)
+check("Grasp: a dodge or a spell hit on you doesn't trigger it", sim.marker(), "0 dmg from 0 DoT(s)")
+melee_on_player("BLOCK")
+check("  a blocked swing still struck you", sim.marker(), "45 dmg from 1 DoT(s)")
+sim.advance(4)
+check("  no tick (immune mob): dropped", (sim.marker(), "GRASP roots: no first tick seen" in sim.log()), ("0 dmg from 0 DoT(s)", True))
+
+sim.reset(); sim.cast(31); sim.advance(50); melee_on_player()
+check("Grasp after its 45s: nothing", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.reset(); sim.cast(32)
+check("Grasp naming a rank with no readable roots tooltip: not tracked, logged", "no Entangling Roots tooltip read for rank 9" in sim.log(), True)
+sim.reset(); sim.learn(1062, 12); sim.cast(31); sim.advance(2); melee_on_player()
+check("Grasp roots use the size learned from cast roots of that rank", sim.marker(), "60 dmg from 1 DoT(s)")
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:

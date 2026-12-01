@@ -100,10 +100,27 @@ local STACKING_DOTS = { ["Lacerate"] = { cap = 5, class = "DRUID" }, ["Scorpid P
 -- one ("You may only have 1 target Rooted at a time") the same way: the old mob's next tick doesn't come.
 local BREAKABLE_ROOTS = { ["Entangling Roots"] = true }
 
+-- Nature's Grasp: "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots
+-- (Rank N)". The buff casts the roots, not the player, so no cast event says when or on whom (player feedback
+-- 2026-12-01: those roots never showed). It's armed like a trap (armedTrap, .grasp): the moment is the next melee
+-- hit on the player (UNIT_COMBAT "player", Physical WOUND/ABSORB/BLOCK), which shows the roots on the target at
+-- once (trapPreview); the DoT is then confirmed on the mob that takes a Nature tick one interval later. Only then:
+-- a druid's Wrath and Moonfire are Nature too, so an unmatched Nature hit alone can't spring it as it does a trap.
+-- Sized from the named rank's Entangling Roots tooltip: the player's own rank (Classic IDs, so learned sizes are
+-- shared with cast roots), else the roots the buff casts (Classic IDs), else the highest known rank by name.
+-- Unverified on Forever: that its roots deal the cast spell's damage, and their first tick one interval after.
+local GRASP = {
+    spells = { ["Nature's Grasp"] = true },
+    roots = "Entangling Roots",
+    rankIDs = { 339, 1062, 5195, 5196, 9852, 9853 },           -- Entangling Roots by rank
+    procIDs = { 19975, 19974, 19973, 19972, 19971, 19970 },     -- the roots Nature's Grasp casts, by rank
+    window = 0.75, -- around trigger + one interval: the melee event and the root land in the same instant or so
+}
+
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
-    STACKING_DOTS, BREAKABLE_ROOTS }
+    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -980,6 +997,59 @@ local function forgetPreFixLearning(spellID, total, desc)
         and ("forgot sizes learned under the old reading: " .. table.concat(forgot, ", ")) or "nothing learned to forget"))
 end
 
+-- Nature's Grasp cast: arms its roots (see GRASP). The size comes from the first Entangling Roots tooltip that reads.
+function GRASP.arm(spellID, name, desc)
+    if type(desc) ~= "string" or isSecret(desc) then return end
+    local rank = tonumber(desc:match("%(%a+ (%d+)%)")) -- "(Rank 6)"
+    local candidates = {}
+    if rank then
+        candidates[#candidates + 1] = GRASP.rankIDs[rank]
+        candidates[#candidates + 1] = GRASP.procIDs[rank]
+    end
+    local okInfo, info = pcall(function() return C_Spell.GetSpellInfo(GRASP.roots) end)
+    if okInfo and type(info) == "table" and not isSecret(info.spellID) then candidates[#candidates + 1] = info.spellID end
+    local rootsID, total, school, duration, interval
+    for _, id in ipairs(candidates) do
+        local ok, rootsName, rootsDesc = pcall(spellNameAndDescription, id)
+        if ok and type(rootsDesc) == "string" and not isSecret(rootsDesc) then
+            total, school, duration, interval = parseDot(rootsDesc, 1)
+            if total then rootsID = id; break end
+        end
+    end
+    if not total then
+        trace(string.format("GRASP %s (id %d): no Entangling Roots tooltip read for rank %s, not tracked", name,
+            spellID, tostring(rank)))
+        return
+    end
+    local now = GetTime()
+    armedTrap = { spellID = rootsID, name = GRASP.roots, total = total, school = SCHOOL_BY_NAME[GRASP.roots] or school,
+        duration = duration, interval = interval or KNOWN_TICK_INTERVALS[GRASP.roots] or DEFAULT_TICK_INTERVAL,
+        placedAt = now, expiresAt = now + (tonumber(desc:match("Lasts (%d+) sec")) or 45),
+        charges = tonumber(desc:match("[Nn]ext (%d+) melee")) or 1, grasp = true }
+    trapPreview = nil
+    trace(string.format("GRASP %s (id %d) armed: roots id %d, %d dmg over %ss, %d charge(s), until %.0fs from now",
+        name, spellID, rootsID, total, duration, armedTrap.charges, armedTrap.expiresAt - now))
+end
+
+-- An armed trap or Nature's Grasp has been used (sprung, or its roots never ticked): one charge less.
+function GRASP.useTrap()
+    local trap = armedTrap
+    if trap and trap.grasp and (trap.charges or 1) > 1 then
+        trap.charges, trap.triggeredAt = trap.charges - 1, nil
+    else
+        armedTrap = nil
+    end
+end
+
+-- Whether an armed trap's first tick may land now. A Nature's Grasp only one interval after the melee hit that
+-- triggered it (Wrath and Moonfire are Nature too); a trap any time from one interval after placing.
+function GRASP.firstTickDue(trap, now)
+    if trap.grasp then
+        return trap.triggeredAt ~= nil and math.abs(now - trap.triggeredAt - trap.interval) <= GRASP.window
+    end
+    return now >= trap.placedAt + trap.interval - TICK_MATCH_WINDOW
+end
+
 -- Returns the target key the DoT was applied to, or nil if the cast wasn't a tracked DoT.
 local function onPlayerCast(spellID, castGUID)
     local key = castTargetKey(castGUID)
@@ -994,6 +1064,7 @@ local function onPlayerCast(spellID, castGUID)
         -- Only one Fire trap can be active: any new one (Explosive Trap too) replaces the armed one.
         if armedTrap and desc:find("Fire trap") then armedTrap = nil end
     end
+    if GRASP.spells[name] then return GRASP.arm(spellID, name, desc) end
     if IGNORED_SPELLS[name] then return end
     local isFinisher = isFinisherDescription(desc)
     local comboPoints, comboSource
@@ -1282,8 +1353,8 @@ end
 local function springTrap(key, unit, amount, school, isCrit, now)
     local trap = armedTrap
     if not trap or school ~= trap.school then return false end
-    if now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then armedTrap = nil; return false end
-    if now < trap.placedAt + trap.interval - TICK_MATCH_WINDOW then return false end
+    if not trap.grasp and now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then armedTrap = nil; return false end
+    if not GRASP.firstTickDue(trap, now) then return false end
     local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
         trap.interval, now - trap.interval)
     if db.ticks[trap.spellID] then
@@ -1294,9 +1365,10 @@ local function springTrap(key, unit, amount, school, isCrit, now)
         if isCrit then low, high = low * CRIT_MIN_RATIO, high * CRIT_MAX_RATIO end
         if amount < low or amount > high then return false end
     end
-    armedTrap = nil
+    GRASP.useTrap()
     dotsByTarget[key] = dotsByTarget[key] or {}
     dotsByTarget[key][trap.name] = dot
+    if trap.grasp then trapPreview = nil; combatUntracked[trap.spellID] = true end
     local tickIndex = recordTick(dot, amount, isCrit, 1, now)
     trace(string.format("TRAP %s sprung on %s: first tick %d%s %.1fs after placing (tick %d/%d)", trap.name, unit,
         amount, isCrit and " CRIT" or "", now - trap.placedAt, tickIndex, dot.totalTicks))
@@ -1313,25 +1385,33 @@ local function springTrapHidden(key, unit, school, now)
     local trap = armedTrap
     if not trap or school ~= trap.school then return false end
     local age = now - trap.placedAt
-    if now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then
+    if not trap.grasp and now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then
         trace(string.format("TRAP %s expired after %.0fs with no first tick", trap.name, age))
         armedTrap = nil
         return false
     end
-    if now < trap.placedAt + trap.interval - TICK_MATCH_WINDOW then
-        trace(string.format("TRAP %s: school %d hit %.1fs after placing, before its first tick could land",
-            trap.name, school, age))
+    if not GRASP.firstTickDue(trap, now) then
+        if not trap.grasp then
+            trace(string.format("TRAP %s: school %d hit %.1fs after placing, before its first tick could land",
+                trap.name, school, age))
+        end
         return false
     end
     local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
         trap.interval, now - trap.interval)
-    armedTrap = nil
+    GRASP.useTrap()
     dotsByTarget[key] = dotsByTarget[key] or {}
     dotsByTarget[key][trap.name] = dot
     -- In this combat's tally so the damage meter can teach the trap's real tick size after the fight (a trap isn't
     -- a cast, so nothing else would put it there; the description's share is only a guess, e.g. it leaves out
-    -- attack power).
-    tallyCast(dot, 0)
+    -- attack power). Not Nature's Grasp's roots: their meter row may be another spell ID than the size they share
+    -- with cast roots, so that combat teaches the roots nothing.
+    if trap.grasp then
+        trapPreview = nil
+        combatUntracked[trap.spellID] = true
+    else
+        tallyCast(dot, 0)
+    end
     -- No amount to record, so count this tick by hand and let it anchor the rhythm (as a cast DoT's first hidden
     -- tick does).
     dot.ticksSeen = 1
@@ -1349,7 +1429,9 @@ end
 local TRAP_AURA_MIN_AGE = 0.1 -- an aura that was already on the mob before the placement isn't the trap
 local function startTrapPreview()
     local trap = armedTrap
-    if not trap or trapPreview then return end
+    -- Nature's Grasp previews from the melee hit that triggers it (GRASP.triggered); auras change on a druid's
+    -- target all the time (Moonfire, Faerie Fire, Insect Swarm).
+    if not trap or trapPreview or trap.grasp then return end
     local now = GetTime()
     if now - trap.placedAt < TRAP_AURA_MIN_AGE then return end
     -- A trap that never sprang is gone after its lifetime; an aura after that is something else (seen minutes
@@ -1367,6 +1449,32 @@ local function startTrapPreview()
     trapPreview = { key = key, dot = dot }
     trace(string.format("TRAP %s fired (target aura) %.1fs after placing: showing %d over %ss from now",
         trap.name, now - trap.placedAt, trap.total, trap.duration))
+end
+
+-- A melee hit on the player while Nature's Grasp is armed: its roots are going on the attacker now. Which mob hit
+-- isn't reported, so they're shown on the target right away (usually the one beating on you), and the Nature tick
+-- one interval later confirms them there or starts them on the mob that takes it (see springTrapHidden).
+function GRASP.triggered(now)
+    local trap = armedTrap
+    if not trap or not trap.grasp or trap.triggeredAt then return end
+    if now > trap.expiresAt then
+        trace("GRASP Nature's Grasp ran out unused")
+        armedTrap = nil
+        return
+    end
+    trap.triggeredAt = now
+    local key = unitKey("target")
+    local ok, attackable = pcall(UnitCanAttack, "player", "target")
+    local shown = key and not (ok and attackable == false)
+    if shown then
+        local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
+            trap.interval, now)
+        dot.name = trap.name
+        trapPreview = { key = key, dot = dot }
+    end
+    trace(string.format("GRASP triggered by a melee hit %.1fs after casting: roots %s", now - trap.placedAt,
+        shown and "shown on the target until their first tick" or "waiting for their first tick"))
+    return shown and key or nil
 end
 
 -- Returns the target key when this hit was the first tick of a DoT that was waiting for it (so the display
@@ -1443,10 +1551,15 @@ local function onHiddenAmountHit(key, unit, school)
             trapPreview = nil
             if reached <= TICK_MATCH_WINDOW then
                 local placedAt = armedTrap and armedTrap.placedAt
-                armedTrap = nil
+                local grasp = armedTrap and armedTrap.grasp
+                GRASP.useTrap()
                 dotsByTarget[key] = dotsByTarget[key] or {}
                 dotsByTarget[key][dot.name] = dot
-                tallyCast(dot, 0) -- the meter can teach the trap's real tick size after the fight
+                if grasp then
+                    combatUntracked[dot.spellID] = true -- see springTrapHidden
+                else
+                    tallyCast(dot, 0) -- the meter can teach the trap's real tick size after the fight
+                end
                 dot.ticksSeen = 1
                 dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = 0, 1, false
                 local tickIndex = anchorTick(dot, 1, now)
@@ -1555,6 +1668,14 @@ local function onUnitCombat(unit, action, flag, amount, school)
     -- A fully absorbed tick still landed (a shield ate it): it proves the DoT is on and keeps its rhythm, so ABSORB
     -- matches like WOUND, but a 0 never feeds tick sizes. With two DoTs it could be, it's ignored.
     local absorbed = action == "ABSORB"
+    -- A melee attack striking you springs Nature's Grasp (a dodge or parry doesn't; a block or absorb still struck).
+    if unit == "player" then
+        if armedTrap and armedTrap.grasp and (action == "WOUND" or absorbed or action == "BLOCK")
+            and (isSecret(school) or school == 1) then
+            return GRASP.triggered(GetTime())
+        end
+        return
+    end
     if not AVOIDED_ACTIONS[action] and action ~= "WOUND" and not absorbed then return end
     local key = unitKey(unit)
     if not key then return end
@@ -1617,7 +1738,8 @@ local function onUnitCombat(unit, action, flag, amount, school)
             local reached = distanceToExpectedTick(dot, now)
             trapPreview = nil
             if reached <= TICK_MATCH_WINDOW and plausibleTickAmount(dot, amount, isCrit, 1) then
-                armedTrap = nil
+                if armedTrap and armedTrap.grasp then combatUntracked[dot.spellID] = true end
+                GRASP.useTrap()
                 dotsByTarget[key] = dotsByTarget[key] or {}
                 dotsByTarget[key][dot.name] = dot
                 local tickIndex = recordTick(dot, amount, isCrit, 1, now)
@@ -1664,6 +1786,18 @@ local function housekeep(now)
             armedTrap.noPreview[trapPreview.key] = true
         end
         trapPreview = nil
+    end
+    -- Nature's Grasp whose roots never ticked one interval after the hit that triggered it (immune, or out of sight),
+    -- or that ran out unused.
+    local trap = armedTrap
+    if trap and trap.grasp then
+        if trap.triggeredAt and now > trap.triggeredAt + trap.interval + GRASP.window then
+            trace("GRASP roots: no first tick seen after the melee hit (immune, or the attacker out of sight)")
+            GRASP.useTrap()
+        elseif not trap.triggeredAt and now > trap.expiresAt then
+            trace("GRASP Nature's Grasp ran out unused")
+            armedTrap = nil
+        end
     end
     for key, dots in pairs(dotsByTarget) do
         for name, dot in pairs(dots) do
