@@ -100,6 +100,16 @@ function methods.RegisterUnitEvent(self, e) self.events = self.events or {}; sel
 function methods.GetDebugName(self) return self.name or "mock" end
 function methods.GetName(self) return self.name end
 function methods.GetParent(self) return self.parent end
+function methods.SetParent(self, parent)
+    local old = self.parent
+    if type(old) == "table" and old.children then
+        for i, child in ipairs(old.children) do
+            if child == self then table.remove(old.children, i) break end
+        end
+    end
+    self.parent = parent
+    if type(parent) == "table" and parent.children then table.insert(parent.children, self) end
+end
 function methods.SetAllPoints(self, target) self.allPoints = target end
 
 function CreateFrame(kind, name, parent, template)
@@ -325,6 +335,65 @@ for tab, fits in (("Kill icon", True), ("Marker", True), ("Effects", True), ("Te
             % ("nil" if tab == "Advanced" else "true") if fits else
             "fits=false bar=true scrolled=true sliderMoved=false end=true back=true")
     check(f"  {tab} tab page {'fits' if fits else 'scrolls'}", SCROLL_TEST(G.frames, tab, 548 - 52 - 10 - 80), want)
+
+
+# The search box: the matching rows of every tab move to a results page under their tab's name, and back.
+SEARCH_STATE = lua.eval("""function(window)
+    local labels, headers, page = {}, {}, nil
+    for _, f in ipairs(frames) do
+        if f.kind == "ScrollFrame" and f.shown then page = f end
+    end
+    local content
+    for _, c in ipairs(page.children) do if c.scrollWheel then content = c end end
+    for _, child in ipairs(content.children) do
+        if child.shown and child.label then table.insert(labels, child.label.text) end
+        if child.shown and child.tab then table.insert(headers, child.text.text) end
+    end
+    local empty = false
+    for _, f in ipairs(frames) do
+        if f.kind == "fontstring" and f.text == "No settings match." and f.shown then empty = true end
+    end
+    return table.concat(headers, ",") .. " | " .. table.concat(labels, ",") .. " | empty=" .. tostring(empty)
+        .. " reset=" .. tostring(window.resetButton.shown)
+end""")
+
+
+def type_search(text):
+    def run():
+        box = G.DoesItDieOptions.searchBox
+        box.SetText(box, text)
+        box.scripts.OnTextChanged(box, True)
+    return run
+
+
+step("search for glow", type_search("glow"))
+check("  the Effects tab's Glow rows, Reset this tab hidden", SEARCH_STATE(G.DoesItDieOptions),
+      "Effects | Glow,Glow size | empty=false reset=false")
+step("search for a choice's entry (skull)", type_search("SKULL"))
+check("  the icon choices of three tabs", SEARCH_STATE(G.DoesItDieOptions),
+      "Kill icon,Nameplates,Focus | Icon,Kill icon,Kill icon | empty=false reset=false")
+step("search for two words", type_search("glow size"))
+check("  only rows with both", SEARCH_STATE(G.DoesItDieOptions).split(" | ")[1].split(","),
+      ["Glow size"] * len(SEARCH_STATE(G.DoesItDieOptions).split(" | ")[1].split(",")))
+step("mouse wheel over a slider in the results", lambda: H.rowWidget("Glow size", "Slider").scripts.OnMouseWheel(
+    H.rowWidget("Glow size", "Slider"), 1))
+step("search for nothing that exists", type_search("zzzz"))
+check("  no rows, the empty note", SEARCH_STATE(G.DoesItDieOptions), " |  | empty=true reset=false")
+step("Escape clears the search", lambda: G.DoesItDieOptions.searchBox.scripts.OnEscapePressed(
+    G.DoesItDieOptions.searchBox))
+check("  back on a tab with Reset this tab", SEARCH_STATE(G.DoesItDieOptions).endswith("empty=false reset=true"), True)
+check("  every row back on its own tab", lua.eval("""function(frames)
+    for _, f in ipairs(frames) do
+        if f.searchTab and f.parent ~= f.searchTab.content then return f.label.text end
+    end
+    return "all home"
+end""")(G.frames), "all home")
+step("search, then a tab button leaves the results", lambda: (type_search("opacity")(), H.clickText("Marker")))
+check("  Marker tab's rows shown", "Fill opacity" in SEARCH_STATE(G.DoesItDieOptions), True)
+step("search, then click a result's tab header", lambda: (type_search("dash")(), H.clickText("Marker")))
+step("search, then close the window", lambda: (type_search("icon")(), G.DoesItDieOptions.Hide(G.DoesItDieOptions),
+                                              G.DoesItDieOptions.Show(G.DoesItDieOptions)))
+check("  reopens on the tabs", SEARCH_STATE(G.DoesItDieOptions).endswith("reset=true"), True)
 
 
 def copy_marker_look():
