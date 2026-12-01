@@ -89,6 +89,7 @@ L.SPELL_IDS = {
     ["Serpent Sting"] = 1978, ["Pyroblast"] = 11366, ["Corruption"] = 172,
     ["Lacerate"] = 1328617, -- Forever's own ID (STACKING_DOTS; not in Classic Era)
     ["Scorpid Poison"] = 24583, -- pet ability (STACKING_DOTS); rank varies with the pet
+    ["Entangling Roots"] = 339, -- rank 1 (BREAKABLE_ROOTS); all ranks share the name
 }
 
 -- Gives `alias` the entry `englishName` has, in every table that has one and doesn't know `alias` yet.

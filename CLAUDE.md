@@ -144,6 +144,13 @@ Consequences for the design:
    then "never ticked"). Each such drop without an avoid is counted per creature type and spell (`db.immune`,
    `"<NPC ID>:<spell>"` from the GUID, so open world only); after `IMMUNE_DROPS` (2) that spell waits for its first
    tick on that type (`doubtful`), and a first tick forgets it. `/did reset` clears it. Unverified in-game.
+   Entangling Roots (`BREAKABLE_ROOTS`) is the exception. The root and the
+   damage are one aura ("Damage caused may interrupt the effect"; a new cast ends it on every other mob, "You
+   may only have 1 target Rooted at a time"), so once it breaks the later ticks never land. Reading the aura
+   errors, and the break chance needs the hit size and max health, both secret in combat, so a tick that just
+   passed its window while the mob was on screen removes it (`BREAK` in the log). A gap of a whole tick is time
+   the mob wasn't being watched and doesn't. Verified in-game (druid, 2026-11-29): after the root breaks, its
+   damage leaves the marker.
    **Hidden amounts** (issue #26): when a hit's amount is secret but its school isn't, it's matched on school and
    timing alone (`onHiddenAmountHit`): it counts as a tick and keeps the rhythm, but teaches no size, so the
    estimate stays on the learned or description tick. A resisted DoT still gets no ticks and is dropped.
@@ -231,7 +238,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
     `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
     were read right.
-  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 105 and
+  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 106 and
     `Display.lua` 104; features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
     (`lupa.lua51`), so going over fails it.
@@ -239,7 +246,8 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
 ## Status
 
 Verified in-game: Hunter (Serpent Sting, early version), low-level Warlock (Immolate, Corruption), Druid
-(Rip with counted combo points, Moonfire, misses). Every Forever damage tooltip for all classes goes through
+(Rip with counted combo points, Moonfire, misses, Entangling Roots clearing after the root breaks, 2026-11-29).
+Every Forever damage tooltip for all classes goes through
 `test_spellbook.py`: 27 are tracked as DoTs (Drain Soul, Mind Flay and Arcane Missiles among them, as channels; Drain
 Life too, though its "Transfers ... health" tooltip isn't in that list), plus Immolation Trap (unverified in-game: tick
 interval and whether its first tick lands one interval after springing are assumed from Classic), 9 deliberately ignored.
@@ -269,6 +277,9 @@ Known limitations:
 - Hunter **Black Arrow** (Forever reuses Classic's "150 Shadow damage and draining 150 mana over 30 sec")
   isn't tracked; its tick behavior is unverified.
 - Healing on the target isn't accounted for (by design).
+- Entangling Roots stays on the marker until a tick that could have been seen doesn't arrive, up to one tick
+  (3 seconds) after the root breaks. A hit too small to break it leaves the marker up. The break itself was
+  verified in-game (druid, 2026-11-29).
 
 ## Ideas / next steps
 

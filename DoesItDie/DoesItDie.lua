@@ -95,10 +95,18 @@ local TRAP_DOTS = { ["Immolation Trap"] = true }
 -- Forever's hunters have a Lacerate too (one bleed over 21 sec, no stacks), hence the class: theirs refreshes.
 local STACKING_DOTS = { ["Lacerate"] = { cap = 5, class = "DRUID" }, ["Scorpid Poison"] = { cap = 5 } }
 
+-- The root and its damage are one aura (Entangling Roots: "Damage caused may interrupt the effect"). When the
+-- root breaks, the remaining ticks never land. Auras on the target error when read, and the break is a chance
+-- from the hit's size and the mob's health, both secret in combat, so neither can be checked. A tick that just
+-- passed its window while the mob was on screen is the break (housekeep). Its own ticks don't remove it, and a
+-- small hit that fails to break it leaves it up, because the next tick still arrives. A new cast ends the old
+-- one ("You may only have 1 target Rooted at a time") the same way: the old mob's next tick doesn't come.
+local BREAKABLE_ROOTS = { ["Entangling Roots"] = true }
+
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
-    STACKING_DOTS }
+    STACKING_DOTS, BREAKABLE_ROOTS }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -1786,6 +1794,11 @@ local function housekeep(now)
     for key, dots in pairs(dotsByTarget) do
         for name, dot in pairs(dots) do
             local late = (dot.ticksSeen == 0 and dot.travel) or 0
+            -- Just past this tick's window (a tenth of a second or so), not a backlog from looking away.
+            -- A gap of a whole interval is ticks we couldn't have seen; those don't break a root (BREAKABLE_ROOTS).
+            local overdueBy = now - TICK_MATCH_WINDOW - late - dot.nextTickAt
+            local broke = BREAKABLE_ROOTS[name] and overdueBy >= 0 and overdueBy < dot.interval
+                and dot.nextTickAt <= dot.expiresAt and isObservable(key)
             while dot.nextTickAt < now - TICK_MATCH_WINDOW - late and dot.nextTickAt <= dot.expiresAt do
                 dot.nextTickAt = dot.nextTickAt + dot.interval
                 -- Only a tick that could have been seen counts as missed.
@@ -1794,6 +1807,9 @@ local function housekeep(now)
             if now > dot.expiresAt + TICK_MATCH_WINDOW then
                 dots[name] = nil
                 trace("EXPIRE " .. name)
+            elseif broke then
+                dots[name] = nil
+                trace("BREAK " .. name .. " (a tick we could see didn't land)")
             elseif dot.ticksSeen == 0 and dot.missed >= MISSED_TICKS_BEFORE_DROP then
                 dots[name] = nil
                 trace("DROP " .. name .. " never ticked (resisted or immune?)")

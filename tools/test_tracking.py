@@ -102,6 +102,7 @@ local SPELLS = {
     [27] = { "Mind Flay", "Assault the target's mind with Shadow energy, causing 390 Shadow damage over 3 sec and slowing their movement speed by 50%." },
     [28] = { "Arcane Missiles", "Launches Arcane Missiles at the enemy, causing 209 Arcane damage each second for 5 sec." },
     [29] = { "Drain Soul", "Drains the soul of the target, causing 420 Shadow damage over 15 sec." },
+    [30] = { "Entangling Roots", "Roots the target in place and causes 90 Nature damage over 18 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
@@ -1165,6 +1166,30 @@ sim.reset(); sim.learn(29, 84); sim.cast(29); sim.channelStart(29, None)
 check("Drain Soul, channel timing unreadable: the tooltip's 5 ticks", sim.marker(), "420 dmg from 1 DoT(s)")
 sim.advance(3.0); sim.hit(84, 32); sim.advance(1.0); sim.channelStop()
 check("  stopped at 4s: nothing more", sim.marker(), "0 dmg from 1 DoT(s)")
+# Entangling Roots: the root and the DoT are one aura, and damage (or a new roots) ends both. Auras can't be
+# read, so the marker stays until a tick we could have seen doesn't arrive. Its own tick keeps it; other DoTs
+# are left alone; a mob that wasn't on screen isn't cleared for the ticks we missed while looking away.
+sim.reset(); sim.cast(1); sim.cast(30)
+check("Roots shown alongside another DoT", sim.marker(), "130 dmg from 2 DoT(s)")
+sim.advance(1); sim.hiddenHit(1)
+check("  a hit that isn't a roots tick leaves it up", sim.marker(), "130 dmg from 2 DoT(s)")
+sim.advance(2); sim.hiddenHit(32); sim.hiddenHit(8)
+check("  both ticks land: Corruption 30, Roots 75", sim.marker(), "105 dmg from 2 DoT(s)")
+sim.advance(3.5)
+check("  the next roots tick never comes: roots cleared, Corruption kept", sim.marker(), "20 dmg from 1 DoT(s)")
+check("  logged as the root breaking", "BREAK Entangling Roots" in sim.log(), True)
+sim.reset(); sim.cast(30); sim.advance(3.5)
+check("Roots that never ticks: cleared at the first missed tick", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.reset(); sim.target("A"); sim.cast(30); sim.plate("nameplate1", "A")
+sim.advance(1); sim.target("B"); sim.cast(30)
+check("Roots on a second mob: both still shown", (sim.markerOn("A"), sim.markerOn("B")), ("90 dmg", "90 dmg"))
+sim.advance(2.5)
+check("  the first mob's tick doesn't arrive, so its roots clear; the new one stays",
+      (sim.markerOn("A"), sim.markerOn("B")), ("0 dmg", "90 dmg"))
+sim.reset(); sim.cast(30); sim.target("other"); sim.advance(10)
+check("Roots on a mob we can't see: kept through the ticks we missed", sim.markerOn("mob"), "45 dmg")
+sim.target("mob"); sim.advance(0.2)
+check("  coming back doesn't clear it", sim.markerOn("mob"), "45 dmg")
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:
