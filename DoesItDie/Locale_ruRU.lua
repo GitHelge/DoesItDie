@@ -110,6 +110,15 @@ local function parseDot(desc, comboPoints)
     -- Weapon poisons ("Смазать оружие ядом") are proc DoTs, not cast on the target.
     if desc:find("Смазать оружие", 1, true) then return nil end
 
+    -- A rate per second (Arcane Missiles): "наносящими 25 ед. урона от тайной магии раз в секунду в течение 3 сек."
+    -- Read before lastClause, which would take the 25 as the whole channel's damage.
+    local each, eachWords, eachLasts =
+        desc:match("([0-9]+)[^0-9]-урона([^0-9]-) раз в секунду в течение ([0-9]+%.?[0-9]*) сек")
+    if each and tonumber(eachLasts) > 0 then
+        eachLasts = tonumber(eachLasts)
+        return tonumber(each) * math.floor(eachLasts + 0.5), schoolFromWords(eachWords), eachLasts, 1
+    end
+
     local total, words, duration = lastClause(desc, "урона")
     if total and duration > 0 then return total, schoolFromWords(words), duration end
 
@@ -121,7 +130,7 @@ local function parseDot(desc, comboPoints)
     end
 
     -- A drain stated as a rate: "Вы похищаете у цели 11 ед. здоровья раз в 3 сек. ... Время действия – 30 сек."
-    -- (Siphon Life; its school comes from SCHOOL_BY_NAME). Drain Life reads the same way but is ignored by name.
+    -- (Siphon Life and Drain Life; their school comes from SCHOOL_BY_NAME).
     local amount, every = desc:match("похищаете у цели ([0-9]+) ед%. здоровья раз в ([0-9]+%.?[0-9]*) сек")
     local lasts = desc:match("Время действия [^0-9]-([0-9]+%.?[0-9]*) сек")
     if amount and every and lasts then
@@ -167,6 +176,7 @@ local STRINGS = {
     ["Combo points"] = "Очки серии приёмов",
     ["Copy from Marker tab"] = "Скопировать со вкладки «Маркер»",
     ["Copy from Nameplates tab"] = "Скопировать со вкладки «Индикаторы здоровья»",
+    ["Count crits"] = "Учитывать криты",
     ["Cyan"] = "Голубой",
     ["Dash length"] = "Длина штриха",
     ["Dashed"] = "Пунктир",
@@ -186,6 +196,7 @@ local STRINGS = {
     ["English"] = "Английский",
     ["English text"] = "Английский текст",
     ["Estimate during casting"] = "Оценивать во время произнесения",
+    ["Estimates your DoTs' damage with their usual crits included (the average) instead of none. Closer on average, but the kill icon can show for a target that survives when the ticks don't crit."] = "Оценивает урон ваших DoT с их обычными критами (в среднем), а не без них. В среднем точнее, но значок убийства может появиться на цели, которая выживет, если тики не будут критическими.",
     ["Fade in from left"] = "Появление слева",
     ["Fill color"] = "Цвет заливки",
     ["Fill opacity"] = "Непрозрачность заливки",
@@ -220,6 +231,12 @@ local STRINGS = {
     ["Kill icon"] = "Значок добивания",
     ["Kill icon in use"] = "Используемый значок добивания",
     ["Kill icon position"] = "Положение значка добивания",
+    ["Execute"] = "Казнь",
+    ["Show execute icon"] = "Показывать значок казни",
+    ["Nameplate icon size"] = "Размер значка на индикаторах здоровья",
+    ["Nameplate icon position"] = "Положение значка на индикаторах здоровья",
+    ["Nameplate horizontal offset"] = "Смещение на индикаторах здоровья по горизонтали",
+    ["Nameplate vertical offset"] = "Смещение на индикаторах здоровья по вертикали",
     ["Kill icon size"] = "Размер значка добивания",
     ["Kill icon spot"] = "Место для значка добивания",
     ["Learned from this spell's ticks on your targets; used instead of the tooltip's number, which leaves out spell power and attack power."] = "Значение вычислено по тикам этого заклинания на ваших целях. Оно используется вместо числа из подсказки, в котором не учитываются сила заклинаний и сила атаки.",
@@ -242,12 +259,14 @@ local STRINGS = {
     ["Nameplates"] = "Индикаторы здоровья",
     ["Never (estimate straight away)"] = "Никогда (сразу оценивать)",
     ["No DoTs on the target"] = "На цели нет периодических эффектов",
+    ["No settings match."] = "Ничего не найдено.",
     ["None"] = "Нет",
     ["Nothing learned yet. Tick sizes are learned as your DoTs tick on your targets."] = "Пока ничего не изучено. Значения тиков изучаются по мере срабатывания ваших периодических эффектов на целях.",
     ["Off"] = "Выкл.",
     ["One color (fill color)"] = "Один цвет (цвет заливки)",
     ["One color, or one segment per DoT colored by spell school or with a different color each."] = "Один цвет или отдельный сегмент для каждого периодического эффекта: по школе магии или разными цветами.",
     ["Open DoesItDie options"] = "Открыть настройки DoesItDie",
+    ["open tab"] = "открыть вкладку",
     ["Orange"] = "Оранжевый",
     ["Outline"] = "Контур",
     ["Outline color"] = "Цвет контура",
@@ -277,6 +296,7 @@ local STRINGS = {
     ["Reset this tab"] = "Сбросить эту вкладку",
     ["Right of the health bar"] = "Справа от полосы здоровья",
     ["Scroll stripes"] = "Движение полос",
+    ["Search settings"] = "Поиск настроек",
     ["Settings have their own window with a live preview. You can also type /did."] = "Настройки открываются в отдельном окне с предпросмотром. Также можно ввести /did.",
     ["Shift-click to link it in chat."] = "Shift+щелчок, чтобы добавить ссылку в чат.",
     ["Shine every"] = "Интервал блеска",

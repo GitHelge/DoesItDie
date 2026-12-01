@@ -97,13 +97,28 @@ local SPELLS = {
     [23] = { "Rip", "Finishing move that causes damage over time. 1 point : 420 damage over 12 sec. 5 points: 1,200 damage over 12 sec." },
     [24] = { "Immolate", "Burns the enemy for 1,050 Fire damage and then an additional 400 Fire damage over 15 sec." },
     [25] = { "Scorpid Poison", "Stings an enemy for 10 Nature damage over 10 sec. Effect can stack up to 5 times." },
-    [26] = { "Entangling Roots", "Roots the target in place and causes 90 Nature damage over 18 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
-    [27] = { "Garrote", "Garrote the enemy, causing 240 damage over 18 sec, increased by your Attack Power. Must be stealthed and behind the target. Awards 1 combo points." },
-    [28] = { "Rupture", "Finishing move that causes damage over time, increased by your Attack Power. Lasts longer per combo point:\\n1 point : 40 damage over 8 secs\\n5 points: 160 damage over 16 secs" },
-    [29] = { "Hemorrhage", "An instant strike that deals 100% weapon damage (145% if a Dagger is equipped) and causes the target to take 15% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
+    -- Channels (Forever's tooltips).
+    [26] = { "Drain Life", "Transfers 51 health every 1 second from the target to the caster. Lasts 5 sec." },
+    [27] = { "Mind Flay", "Assault the target's mind with Shadow energy, causing 390 Shadow damage over 3 sec and slowing their movement speed by 50%." },
+    [28] = { "Arcane Missiles", "Launches Arcane Missiles at the enemy, causing 209 Arcane damage each second for 5 sec." },
+    [29] = { "Drain Soul", "Drains the soul of the target, causing 420 Shadow damage over 15 sec." },
+    [31] = { "Nature's Grasp", "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots (Rank 2). Castable while shapeshifted. Lasts 45 sec." },
+    [32] = { "Nature's Grasp", "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots (Rank 9). Lasts 45 sec." },
+    [1062] = { "Entangling Roots", "Roots the target in place and causes 45 Nature damage over 15 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
+    [30] = { "Entangling Roots", "Roots the target in place and causes 90 Nature damage over 18 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
+    [33] = { "Garrote", "Garrote the enemy, causing 240 damage over 18 sec, increased by your Attack Power. Must be stealthed and behind the target. Awards 1 combo points." },
+    [34] = { "Rupture", "Finishing move that causes damage over time, increased by your Attack Power. Lasts longer per combo point:\\n1 point : 40 damage over 8 secs\\n5 points: 160 damage over 16 secs" },
+    [35] = { "Hemorrhage", "An instant strike that deals 100% weapon damage (145% if a Dagger is equipped) and causes the target to take 15% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
+-- The player's channel as UnitChannelInfo reports it (nil: not channeling; "secret": unreadable).
+local channelInfo
+function UnitChannelInfo(unit)
+    if unit ~= "player" or not channelInfo then return end
+    if channelInfo == "secret" then return "x", "", 0, SECRET, SECRET, false, false, SECRET end
+    return "x", "", 0, channelInfo.startAt * 1000, channelInfo.endAt * 1000, false, false, channelInfo.spellID
+end
 """ + chunk("local UPDATE_INTERVAL", "-- User options") + chunk(
     "local function schoolFromWords", "---------------------------------------------------------------------------\n-- Settings") + chunk(
     "local function onPetCast", "local petCastFrame") + """
@@ -114,7 +129,7 @@ function api.reset(waitMode, estimateDuringCast)
     for k in pairs(db.ticks) do db.ticks[k] = nil end
     for k in pairs(db.immune) do db.immune[k] = nil end
     if takeCombatTally then takeCombatTally() end
-    db.tickWeights, db.overThousandChecked = nil, nil
+    db.tickWeights, db.overThousandChecked, db.crits, db.countCrits = nil, nil, nil, nil
     db.waitFirstTick = waitMode or "off"
     lastBuilder, lastDotCast, lastAmpCast, lastOutcome, armedTrap, comboCheck, builderAtSend = nil, nil, nil, nil, nil, nil, nil
     trapPreview = nil
@@ -127,6 +142,8 @@ function api.reset(waitMode, estimateDuringCast)
     mouseoverCast.enabled, mouseoverCast.key, mouseoverCast.held = false, "NONE", false
     ComboFrame = nil
     playerClass = "DRUID"
+    channelInfo = nil
+    channel.pending, channel.recent, channel.dot = nil, nil, nil
     log = {}
 end
 function api.learn(spellID, perTick) db.ticks[spellID] = perTick end
@@ -144,6 +161,16 @@ function api.succeed(spellID, guid)
     return onPlayerCast(spellID, guid)
 end
 function api.cast(spellID) return api.succeed(spellID, api.send(spellID)) end
+-- Channels: UNIT_SPELLCAST_CHANNEL_START with UnitChannelInfo reporting `length` seconds from now (nil: unreadable),
+-- CHANNEL_UPDATE with the end moved to `endIn` seconds from now (pushback), CHANNEL_STOP (the channel is over).
+function api.channelStart(spellID, length)
+    channelInfo = length and { startAt = now, endAt = now + length, spellID = spellID } or "secret"
+    return channel.onStart(spellID)
+end
+function api.channelUpdate(endIn) channelInfo.endAt = now + endIn; return channel.onUpdate() end
+function api.channelStop() channelInfo = nil; return channel.onStop() end
+-- The stop of an earlier channel arriving after the next one started (UnitChannelInfo shows the new one).
+function api.lateChannelStop() return channel.onStop() end
 -- A cast with a cast time, event by event as the addon's handler runs them (SENT comes before START). The
 -- handlers are looked up by name, so without the feature these do nothing (and the checks fail instead of erroring).
 function api.start(spellID, guid, targetName)
@@ -162,6 +189,14 @@ function api.hit(amount, school, flag, unit) return onUnitCombat(unit or "target
 function api.avoid(action, school, unit) onUnitCombat(unit or "target", action, "", 0, school or 1) end
 -- A hit whose amount the client hides (issue #26).
 function api.hiddenHit(school, unit) return onUnitCombat(unit or "target", "WOUND", "", SECRET, school or 1) end
+-- A hidden hit with its flag: "CRITICAL", "" or "secret" (an unreadable flag).
+function api.hiddenHitFlag(school, flag)
+    return onUnitCombat("target", "WOUND", flag == "secret" and SECRET or flag, SECRET, school or 1)
+end
+-- Count crits (the countCrits option), and this spell's crit record (db.crits).
+function api.countCrits(on) db.countCrits = on end
+function api.critsSeen(name, ticks, crits) db.crits = db.crits or {}; db.crits[name] = { ticks = ticks, crits = crits } end
+function api.critsOf(name) local c = db.crits and db.crits[name]; return c and (c.crits .. "/" .. c.ticks) end
 -- The damage meter after combat (local addition): pairs of spellID, total; "secret" for a hidden total.
 function api.meter(...)
     local args, spells = {...}, {}
@@ -948,6 +983,33 @@ hidden_ticks(2, 3, 32)
 check("Meter: readable and hidden ticks in one combat: the readable size stands",
       (sim.meter(16, 46), sim.learned(16)), (0, 11))
 
+# Crits (CurseForge request: an option to count them). The meter's total has crits in it; they're taken out so the
+# learned size is a normal tick's, and "Count crits" adds them back as the spell's crit rate.
+sim.reset(); sim.cast(16)
+for flag in ["", "CRITICAL", "", ""]:
+    sim.advance(3); sim.hiddenHitFlag(32, flag)
+check("Crits: SW:Pain 3 normal + 1 crit (1.5x), meter 54: learns 12, not 13.5", (sim.meter(16, 54), sim.learned(16)), (1, 12))
+check("  logged", "1 crit(s) out" in sim.log(), True)
+check("  the crit counted for the spell", sim.critsOf("Shadow Word: Pain"), "1/4")
+sim.reset(); sim.cast(16)
+for flag in ["", "", "", ""]:
+    sim.advance(3); sim.hiddenHitFlag(32, flag)
+check("Crits: no crits, meter 48: 12 as before", (sim.meter(16, 48), sim.learned(16)), (1, 12))
+sim.reset(); sim.critsSeen("Shadow Word: Pain", 40, 20); sim.cast(16)
+for _ in range(4):
+    sim.advance(3); sim.hiddenHitFlag(32, "secret")
+check("Crits: flags unreadable: the spell's usual rate (20 in 50 with the prior) is taken out, meter 57.6: 12",
+      (sim.meter(16, 57.6), sim.learned(16)), (1, 12))
+check("  unreadable flags aren't counted", sim.critsOf("Shadow Word: Pain"), "20/40")
+sim.reset(); sim.learn(16, 12); sim.critsSeen("Shadow Word: Pain", 90, 30); sim.cast(16)
+check("Count crits off (default): 4 x 12", sim.marker(), "48 dmg from 1 DoT(s)")
+sim.countCrits(True)
+check("Count crits on: 30 crits in 100 (with the prior), x1.15: 55", sim.marker(), "55 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(2, 13); sim.countCrits(True); sim.cast(2)
+check("Count crits on, Rake, nothing seen and no crit chance readable: as before", sim.marker(), "39 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(2, 13); sim.critsSeen("Rake", 10, 5); sim.countCrits(True); sim.cast(2)
+check("Count crits on, Rake (physical, 2x): 5 crits in 20, x1.25: 49", sim.marker(), "49 dmg from 1 DoT(s)")
+
 # Lacerate stacks (in-game log 2026-11-13): a new stack keeps the running tick rhythm and refreshes the duration.
 # Each recast used to restart the tick schedule, so no tick matched and Lacerate was dropped as "never ticked".
 def at(t):  # advance to `t` seconds after the scenario's start
@@ -1075,10 +1137,81 @@ check("  a refresh at the cap adds no stack", sim.petStacks(), 5)
 sim.reset(); sim.petTargetUnreadable(); sim.petCast(25)
 check("Scorpid Poison with an unreadable pet target: dropped", sim.marker(), "0 dmg from 0 DoT(s)")
 
+# Channels: the cast's DoT takes the channel's real start and end (UnitChannelInfo), pushback moves the end, a stop
+# ends it.
+def channel_fight(start_first, length=5.0):
+    sim.reset(); sim.learn(26, 51)
+    if start_first:
+        sim.send(26); sim.channelStart(26, length); sim.succeed(26, "cast-x")
+    else:
+        sim.cast(26); sim.channelStart(26, length)
+
+for start_first in (False, True):
+    order = "CHANNEL_START first" if start_first else "cast event first"
+    channel_fight(start_first)
+    check(f"Drain Life ({order}): 5 ticks of 51", sim.marker(), "255 dmg from 1 DoT(s)")
+    check("  log says it follows the channel", "CHANNEL Drain Life started: 5.00s, 5 ticks every 1.00s" in sim.log(), True)
+    sim.advance(1.0); sim.hit(51, 32)
+    check("  after its first tick", sim.marker(), "204 dmg from 1 DoT(s)")
+
+channel_fight(False)
+sim.advance(1.0); sim.hit(51, 32); sim.advance(0.5)
+sim.channelUpdate(2.1)  # pushback: ends at 3.6s instead of 5s
+check("Drain Life pushed back to 3.6s: ticks at 2s and 3s left", sim.marker(), "102 dmg from 1 DoT(s)")
+check("  log says so", "CHANNEL Drain Life pushed back: ends 1.40s earlier, 2 tick(s) left" in sim.log(), True)
+sim.advance(0.5); sim.hit(51, 32)
+check("  a tick after the pushback keeps the shortened end", sim.marker(), "51 dmg from 1 DoT(s)")
+sim.advance(1.0); sim.hit(51, 32)
+check("  last tick", sim.marker(), "0 dmg from 1 DoT(s)")
+sim.advance(0.6); sim.channelStop()
+check("  the stop at its (new) end changes nothing", "stopped" in sim.log(), False)
+sim.advance(1.0)
+check("  then it's gone", sim.marker(), "0 dmg from 0 DoT(s)")
+
+channel_fight(False)
+sim.advance(1.0); sim.hit(51, 32); sim.advance(1.0); sim.hit(51, 32); sim.advance(0.5); sim.channelStop()
+check("Drain Life stopped at 2.5s (moved): nothing more", sim.marker(), "0 dmg from 1 DoT(s)")
+check("  log says so", "CHANNEL Drain Life stopped 2.50s early, 0 tick(s) still landing" in sim.log(), True)
+sim.advance(0.5); sim.hit(51, 32)
+check("  a Shadow hit at the old tick time isn't taken for a tick", "TICK Drain Life" in sim.log().split("stopped")[-1], False)
+
+channel_fight(False, length=4.0)  # haste: 5 ticks in 4s
+check("Drain Life hasted to 4s: still 5 ticks", sim.marker(), "255 dmg from 1 DoT(s)")
+sim.advance(0.8); sim.hit(51, 32); sim.advance(0.8); sim.hit(51, 32)
+check("  ticks every 0.8s match", (sim.log().count("TICK Drain Life"), sim.marker()), (2, "153 dmg from 1 DoT(s)"))
+
+channel_fight(False)
+sim.advance(1.0); sim.hiddenHit(32); sim.advance(1.0); sim.hiddenHit(32)
+check("Drain Life with hidden amounts: ticks still counted", sim.marker(), "153 dmg from 1 DoT(s)")
+
+# Mind Flay recast before it ends (clipping): the old channel's stop must not end the new one, in either order.
+sim.reset(); sim.learn(27, 130); sim.cast(27); sim.channelStart(27, 3.0)
+sim.advance(1.0); sim.hit(130, 32); sim.advance(0.5)
+sim.channelStop(); sim.send(27); sim.channelStart(27, 3.0); sim.succeed(27, "cast-y")
+check("Mind Flay clipped and recast (stop, start, cast): the new one's 390", sim.marker(), "390 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(27, 130); sim.cast(27); sim.channelStart(27, 3.0)
+sim.advance(1.5); sim.cast(27); sim.channelStart(27, 3.0); sim.lateChannelStop()
+check("  old channel's stop arriving after the new start: ignored", sim.marker(), "390 dmg from 1 DoT(s)")
+
+# Arcane Missiles: each missile lands ~0.4s after its tick; the end moves with them.
+sim.reset(); sim.learn(28, 209); sim.cast(28); sim.channelStart(28, 5.0)
+check("Arcane Missiles: 5 missiles", sim.marker(), "1045 dmg from 1 DoT(s)")
+sim.advance(1.4); sim.hit(209, 64); sim.advance(1.0); sim.hit(209, 64)
+check("  two missiles landed late: matched", sim.log().count("TICK Arcane Missiles"), 2)
+sim.advance(0.7); sim.channelStop()  # stopped at 3.1s: the third missile left at 3.0s and is still in flight
+check("  stopped at 3.1s: the missile in flight still counts", sim.marker(), "209 dmg from 1 DoT(s)")
+sim.advance(0.3); sim.hit(209, 64)
+check("  it lands", sim.marker(), "0 dmg from 1 DoT(s)")
+
+# UnitChannelInfo unreadable: the tooltip's timing is kept, and a stop still ends it.
+sim.reset(); sim.learn(29, 84); sim.cast(29); sim.channelStart(29, None)
+check("Drain Soul, channel timing unreadable: the tooltip's 5 ticks", sim.marker(), "420 dmg from 1 DoT(s)")
+sim.advance(3.0); sim.hit(84, 32); sim.advance(1.0); sim.channelStop()
+check("  stopped at 4s: nothing more", sim.marker(), "0 dmg from 1 DoT(s)")
 # Entangling Roots: the root and the DoT are one aura, and damage (or a new roots) ends both. Auras can't be
 # read, so the marker stays until a tick we could have seen doesn't arrive. Its own tick keeps it; other DoTs
 # are left alone; a mob that wasn't on screen isn't cleared for the ticks we missed while looking away.
-sim.reset(); sim.cast(1); sim.cast(26)
+sim.reset(); sim.cast(1); sim.cast(30)
 check("Roots shown alongside another DoT", sim.marker(), "130 dmg from 2 DoT(s)")
 sim.advance(1); sim.hiddenHit(1)
 check("  a hit that isn't a roots tick leaves it up", sim.marker(), "130 dmg from 2 DoT(s)")
@@ -1087,72 +1220,114 @@ check("  both ticks land: Corruption 30, Roots 75", sim.marker(), "105 dmg from 
 sim.advance(3.5)
 check("  the next roots tick never comes: roots cleared, Corruption kept", sim.marker(), "20 dmg from 1 DoT(s)")
 check("  logged as the root breaking", "BREAK Entangling Roots" in sim.log(), True)
-sim.reset(); sim.cast(26); sim.advance(3.5)
+sim.reset(); sim.cast(30); sim.advance(3.5)
 check("Roots that never ticks: cleared at the first missed tick", sim.marker(), "0 dmg from 0 DoT(s)")
-sim.reset(); sim.target("A"); sim.cast(26); sim.plate("nameplate1", "A")
-sim.advance(1); sim.target("B"); sim.cast(26)
+sim.reset(); sim.target("A"); sim.cast(30); sim.plate("nameplate1", "A")
+sim.advance(1); sim.target("B"); sim.cast(30)
 check("Roots on a second mob: both still shown", (sim.markerOn("A"), sim.markerOn("B")), ("90 dmg", "90 dmg"))
 sim.advance(2.5)
 check("  the first mob's tick doesn't arrive, so its roots clear; the new one stays",
       (sim.markerOn("A"), sim.markerOn("B")), ("0 dmg", "90 dmg"))
-sim.reset(); sim.cast(26); sim.target("other"); sim.advance(10)
+sim.reset(); sim.cast(30); sim.target("other"); sim.advance(10)
 check("Roots on a mob we can't see: kept through the ticks we missed", sim.markerOn("mob"), "45 dmg")
 sim.target("mob"); sim.advance(0.2)
 check("  coming back doesn't clear it", sim.markerOn("mob"), "45 dmg")
 
+# Player feedback (druid, 2026-12-01): roots from Nature's Grasp never showed. The buff casts them on the next mob
+# that strikes you in melee, with no cast event: armed on casting it, triggered by the melee hit on the player, shown
+# on the target at once, confirmed by the Nature tick one interval later (45 over 15s: 5 ticks of 9).
+def melee_on_player(action="WOUND", school=1): return sim.raw("player", action, 0, school)
+sim.reset(); sim.cast(31)
+check("Nature's Grasp cast: nothing shown yet", sim.marker(), "0 dmg from 0 DoT(s)")
+check("  armed with rank 2's roots", "GRASP Nature's Grasp (id 31) armed: roots id 1062, 45 dmg over 15s" in sim.log(), True)
+sim.advance(4); sim.hiddenHit(8)
+check("  a Nature hit (Wrath) before any melee hit doesn't spring it", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.advance(2)
+check("  a melee hit on you: roots shown on the target (and flashes)", melee_on_player(), "mob")
+check("  the whole 45", sim.marker(), "45 dmg from 1 DoT(s)")
+sim.advance(3); sim.hiddenHit(8)
+check("  first tick one interval later confirms it", sim.marker(), "36 dmg from 1 DoT(s)")
+for _ in range(3):
+    sim.advance(3); sim.hiddenHit(8)
+check("  later ticks match", sim.marker(), "9 dmg from 1 DoT(s)")
+sim.advance(3.5)
+check("  a tick that doesn't come breaks it like cast roots", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.advance(5); melee_on_player()
+check("  one charge: the next melee hit doesn't root again", sim.marker(), "0 dmg from 0 DoT(s)")
+
+sim.reset(); sim.plate("nameplate1", "B"); sim.cast(31); sim.advance(2); melee_on_player()
+sim.advance(3); sim.hiddenHit(8, "nameplate1")
+check("Grasp roots ticking on another mob: started there", sim.markerOn("B"), "36 dmg")
+sim.advance(1)
+check("  the target's preview is gone", sim.marker(), "0 dmg from 0 DoT(s)")
+
+sim.reset(); sim.cast(31); sim.advance(2); melee_on_player("DODGE"); melee_on_player("WOUND", 4)
+check("Grasp: a dodge or a spell hit on you doesn't trigger it", sim.marker(), "0 dmg from 0 DoT(s)")
+melee_on_player("BLOCK")
+check("  a blocked swing still struck you", sim.marker(), "45 dmg from 1 DoT(s)")
+sim.advance(4)
+check("  no tick (immune mob): dropped", (sim.marker(), "GRASP roots: no first tick seen" in sim.log()), ("0 dmg from 0 DoT(s)", True))
+
+sim.reset(); sim.cast(31); sim.advance(50); melee_on_player()
+check("Grasp after its 45s: nothing", sim.marker(), "0 dmg from 0 DoT(s)")
+sim.reset(); sim.cast(32)
+check("Grasp naming a rank with no readable roots tooltip: not tracked, logged", "no Entangling Roots tooltip read for rank 9" in sim.log(), True)
+sim.reset(); sim.learn(1062, 12); sim.cast(31); sim.advance(2); melee_on_player()
+check("Grasp roots use the size learned from cast roots of that rank", sim.marker(), "60 dmg from 1 DoT(s)")
+
 # 5. Damage-amplifying debuffs (Rogue Hemorrhage: +15% to Garrote and Rupture for 15s).
-sim.reset(); sim.playerClass("ROGUE"); sim.learn(27, 40); sim.cast(27)
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
 check("Garrote without Hemorrhage: 6 ticks x 40 = 240", sim.marker(), "240 dmg from 1 DoT(s)")
-sim.cast(29)  # 15s covers ticks at 3,6,9,12,15; tick 6 at 18s is unbuffed -> 5*40*1.15 + 40 = 270
+sim.cast(35)  # 15s covers ticks at 3,6,9,12,15; tick 6 at 18s is unbuffed -> 5*40*1.15 + 40 = 270
 check("Hemorrhage applied right after Garrote: 5 ticks x 1.15 + 1 unbuffed = 270", sim.marker(), "270 dmg from 1 DoT(s)")
 check("  logged", "AMP Hemorrhage" in sim.log(), True)
 
 # Applied mid-Garrote after tick 1: covers all 5 remaining ticks (expires at 18.5s >= 18s).
-sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(27, 40); sim.cast(27)
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
 at(3.0); sim.hiddenHit(1)
 check("Garrote after tick 1 (no Hemo): 5 ticks x 40 = 200", sim.marker(), "200 dmg from 1 DoT(s)")
-at(3.5); sim.cast(29)  # 5*40*1.15 = 230
+at(3.5); sim.cast(35)  # 5*40*1.15 = 230
 check("Hemorrhage applied mid-Garrote: marker widens immediately to 230", sim.marker(), "230 dmg from 1 DoT(s)")
 
 # Dodged Hemorrhage is dropped; dodged recast keeps the earlier Hemorrhage.
-sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(27, 40); sim.cast(27)
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
 at(3.0); sim.hiddenHit(1)
-at(3.5); sim.cast(29); at(3.55); sim.avoid("DODGE", 1)
+at(3.5); sim.cast(35); at(3.55); sim.avoid("DODGE", 1)
 check("Hemorrhage dodged: dropped, Garrote stays 200", sim.marker(), "200 dmg from 1 DoT(s)")
-at(4.0); sim.cast(29); at(4.05); sim.hiddenHit(1)  # Hemorrhage lands
-at(5.0); sim.cast(29); at(5.05); sim.avoid("PARRY", 1)  # recast parried
+at(4.0); sim.cast(35); at(4.05); sim.hiddenHit(1)  # Hemorrhage lands
+at(5.0); sim.cast(35); at(5.05); sim.avoid("PARRY", 1)  # recast parried
 check("Hemorrhage recast parried: keeps earlier Hemorrhage (230)", sim.marker(), "230 dmg from 1 DoT(s)")
 
 # Hemorrhage expires before the final tick: only ticks inside its window get +15%.
-sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(27, 40); sim.cast(27); sim.cast(29)
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(35)
 for t in (3.0, 6.0, 9.0, 12.0, 15.0):
     at(t); sim.hiddenHit(1)
 at(15.5)  # Hemorrhage expired at 15.0; tick 6 at 18.0 is unbuffed
 check("After Hemorrhage expires: final Garrote tick is unbuffed (40)", sim.marker(), "40 dmg from 1 DoT(s)")
 
 # Rupture (5cp, 8 ticks of 20 every 2s = 160) + Hemorrhage at t=0 (15s covers ticks 1..7 at 2..14s; tick 8 at 16s unbuffed).
-sim.reset(); sim.playerClass("ROGUE"); sim.learn("28x5", 20); sim.comboAPI(5); sim.cast(28); sim.cast(29)
+sim.reset(); sim.playerClass("ROGUE"); sim.learn("34x5", 20); sim.comboAPI(5); sim.cast(34); sim.cast(35)
 check("Rupture 5cp + Hemorrhage: 7 ticks x 1.15 + 1 unbuffed = 181", sim.marker(), "181 dmg from 1 DoT(s)")
 
 # Per-mob isolation and class check.
-sim.reset(); sim.playerClass("ROGUE"); sim.learn(27, 40)
-sim.target("A"); sim.cast(27); sim.cast(29)
-sim.target("B"); sim.cast(27)
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40)
+sim.target("A"); sim.cast(33); sim.cast(35)
+sim.target("B"); sim.cast(33)
 check("Hemorrhage on mob A does not buff Garrote on mob B", (sim.markerOn("A"), sim.markerOn("B")), ("270 dmg", "240 dmg"))
 
 # Mixed combat learning: 1 unbuffed tick (1.0) + 3 Hemorrhage ticks (3 * 1.15) = 4.45 factors; 178 / 4.45 = 40 baseline.
-sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.cast(27)
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.cast(33)
 at(3.0); sim.hiddenHit(1)  # unbuffed tick 1 (factor 1.0)
-at(3.5); sim.cast(29)      # Hemorrhage applied (expires 18.5)
+at(3.5); sim.cast(35)      # Hemorrhage applied (expires 18.5)
 for t in (6.0, 9.0, 12.0):
     at(t); sim.hiddenHit(1)  # 3 buffed ticks (factor 1.15 each)
 check("Meter: mixed unbuffed + Hemorrhage Garrote ticks learn unbuffed baseline (40)",
-      (sim.meter(27, 178), sim.learned(27)), (1, 40))
+      (sim.meter(33, 178), sim.learned(33)), (1, 40))
 
 # Readable ticks under Hemorrhage divide out the 1.15x so learned baseline stays unbuffed.
-sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(27, 40); sim.cast(27); sim.cast(29)
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(35)
 at(3.0); sim.hit(46, 1)
-check("Readable Garrote tick under Hemorrhage (46) learns unbuffed baseline (40)", sim.learned(27), 40)
+check("Readable Garrote tick under Hemorrhage (46) learns unbuffed baseline (40)", sim.learned(33), 40)
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:

@@ -1,8 +1,17 @@
 # DoesItDie
 
-## Unreleased
+## v0.12.0
 
-- **Druids: Entangling Roots leaves the marker when the root breaks.** The root and its damage are the same effect, so a break stops the rest of the ticks, but the marker kept counting them until the spell would have ended. It now clears when the next tick doesn't land, within about 3 seconds. A Roots tick still keeps it up.
+- **Count crits (off by default):** tick "Count crits" on the Advanced tab to have the estimate include your DoTs' usual crits, so it shows the damage they'll deal on average instead of with no crits at all. It learns how often each spell's ticks crit as you play. Off by default because then the kill icon can show for a target that survives when your ticks don't crit. Thanks to tadiaki14303 for the idea.
+- **Channeled spells are tracked:** Drain Life, Drain Soul, Mind Flay and Arcane Missiles count toward the marker and kill icon while you channel them. They follow your real channel: haste, pushback and stopping early (moving, an interrupt, cancelling) all change what's left.
+- **Rogues: Hemorrhage counts toward Garrote and Rupture.** While your Hemorrhage is on the target, their remaining ticks count its 15% bonus, so the marker widens as soon as it lands. Thanks to happymintyo, who built it.
+- **Druids: Nature's Grasp's roots are tracked.** The roots it casts when you're hit show on your target right away and are confirmed by their first tick.
+- **Druids: Entangling Roots leaves the marker when the root breaks.** The root and its damage are the same effect, so a break stops the rest of the ticks, but the marker kept counting them until the spell would have ended. It now clears when the next tick doesn't land, within about 3 seconds. A Roots tick still keeps it up. Thanks to stanislasbardoux, who fixed it.
+- **Reversed target health bars** (like EllesmereUI's option to drain to the right): the marker now fills from the right end on them, like it already did on nameplates and the focus frame. Advanced > "Target marker fills" can also set it by hand. Thanks to zefrogi for the request.
+- **Move the execute icon on nameplates.** It always sat right of the health bar, where some nameplate addons (Plater) draw over it. The Execute tab now has a position (right, left or above the bar) and horizontal and vertical offsets for it. Thanks to tuwzz for the report.
+- **Search the options:** type in the search box in the options window's title bar to list every setting that matches, grouped by tab, and change them right there.
+- **The execute icon has its own tab** in the options (`/did`), next to Kill icon, with shorter labels: its settings used to crowd the bottom of the Kill icon tab with labels wrapping onto two lines. The options window is a little wider so every label fits on one line, and the Advanced tab scrolls when its settings don't fit.
+- **Learned tick sizes no longer include crits.** Sizes learned from the damage meter after a fight counted that fight's crit ticks as normal ones, so a lucky fight could make the estimate run high. Crit ticks are now taken out first, as the addon always meant to.
 
 ## v0.11.0
 

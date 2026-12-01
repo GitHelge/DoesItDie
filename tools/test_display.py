@@ -38,6 +38,12 @@ local function mock(kind)
         elseif k == "IsShown" then return function(self) return self.shown end
         elseif k == "SetVertexColor" then return function(self, r, g, b, a) self.color = { r, g, b, a } end
         elseif k == "SetText" then return function(self, s) self.text = s end
+        elseif k == "SetReverseFill" then return function(self, v) self.reversed = v end
+        elseif k == "ClearAllPoints" then return function(self) self.points = {} end
+        elseif k == "SetPoint" then return function(self, point, rel, relPoint)
+            self.points = rawget(self, "points") or {}
+            table.insert(self.points, point .. ">" .. (relPoint or point))
+        end
         end
         return function() end
     end })
@@ -68,6 +74,14 @@ return {
     end,
     total = function() return remainingBar.value end,
     setMode = function(mode) db.dotColors = mode end,
+    direction = function(reversed) setFillDirection(reversed) end,
+    -- Reverse fill of the marker and segment i, and the anchors (point>relativePoint) of segment i's texture,
+    -- its divider and the spark.
+    layout = function(i)
+        local s = segments[i]
+        return rawget(remainingBar, "reversed"), rawget(s.bar, "reversed"), table.concat(s.texture.points, " "),
+            table.concat(s.divider.points, " "), table.concat(spark.points, " ")
+    end,
 }
 """
 
@@ -117,6 +131,19 @@ check("10 DoTs: last of 8 segments covers the rest", cum[8], 100)
 
 t.update(None)
 check("single-color mode: segments hidden", [t.segment(i)[1] for i in (1, 2)], [False, False])
+
+# Which end the marker fills from (targetFillDirection): reversed, everything mirrors.
+check("left to right: segment 2 from segment 1's right end", t.layout(2),
+      (False, False, "TOPLEFT>TOPRIGHT BOTTOMRIGHT>BOTTOMRIGHT", "TOP>TOPRIGHT BOTTOM>BOTTOMRIGHT",
+       "TOP>TOPRIGHT BOTTOM>BOTTOMRIGHT"))
+t.direction(True)
+check("right to left: segment 1 from the bar's right end", t.layout(1),
+      (True, True, "TOPRIGHT>TOPRIGHT BOTTOMLEFT>BOTTOMLEFT", "TOP>TOPLEFT BOTTOM>BOTTOMLEFT",
+       "TOP>TOPLEFT BOTTOM>BOTTOMLEFT"))
+check("right to left: segment 2 from segment 1's left end", t.layout(2)[2],
+      "TOPRIGHT>TOPLEFT BOTTOMLEFT>BOTTOMLEFT")
+t.direction(False)
+check("back to left to right", t.layout(2)[:3], (False, False, "TOPLEFT>TOPRIGHT BOTTOMRIGHT>BOTTOMRIGHT"))
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 sys.exit(1 if failures else 0)

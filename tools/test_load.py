@@ -100,6 +100,16 @@ function methods.RegisterUnitEvent(self, e) self.events = self.events or {}; sel
 function methods.GetDebugName(self) return self.name or "mock" end
 function methods.GetName(self) return self.name end
 function methods.GetParent(self) return self.parent end
+function methods.SetParent(self, parent)
+    local old = self.parent
+    if type(old) == "table" and old.children then
+        for i, child in ipairs(old.children) do
+            if child == self then table.remove(old.children, i) break end
+        end
+    end
+    self.parent = parent
+    if type(parent) == "table" and parent.children then table.insert(parent.children, self) end
+end
 function methods.SetAllPoints(self, target) self.allPoints = target end
 
 function CreateFrame(kind, name, parent, template)
@@ -279,7 +289,7 @@ end""")(lua.globals().frames), True)
 check("untranslated text stays English", ns.locale.T("Simulate fight"), "Simulate fight")
 step("display loop with the window's preview", lambda: H.update(0.2))
 
-for tab in ("Kill icon", "Marker", "Effects", "Text", "Nameplates", "Focus", "Advanced"):
+for tab in ("Kill icon", "Execute", "Marker", "Effects", "Text", "Nameplates", "Focus", "Advanced"):
     step(f"open tab {tab}", lambda tab=tab: H.clickText(tab))
 
 # Tab pages scroll when their rows don't fit (the Nameplates and Focus tabs used to run into the footer buttons).
@@ -318,13 +328,73 @@ SCROLL_TEST = lua.eval("""function(frames, label, visible)
         tostring(bar.shown), tostring(scrolled > 0), tostring(sliderMoved),
         tostring(atEnd == math.max(0, content.height - visible)), tostring(offset == 0))
 end""")
-for tab, fits in (("Kill icon", True), ("Marker", True), ("Effects", True), ("Text", True), ("Nameplates", False),
-                  ("Focus", False), ("Advanced", True)):
+for tab, fits in (("Kill icon", True), ("Execute", True), ("Marker", True), ("Effects", True), ("Text", True), ("Nameplates", False),
+                  ("Focus", False), ("Advanced", False)):
     H.clickText(tab)
-    want = ("fits=true bar=false scrolled=false sliderMoved=%s end=true back=true"
-            % ("nil" if tab == "Advanced" else "true") if fits else
-            "fits=false bar=true scrolled=true sliderMoved=false end=true back=true")
+    # Advanced has no slider; with Count crits and the target fill direction its rows no longer fit.
+    noSlider = "nil" if tab == "Advanced" else None
+    want = ("fits=true bar=false scrolled=false sliderMoved=%s end=true back=true" % (noSlider or "true") if fits else
+            "fits=false bar=true scrolled=true sliderMoved=%s end=true back=true" % (noSlider or "false"))
     check(f"  {tab} tab page {'fits' if fits else 'scrolls'}", SCROLL_TEST(G.frames, tab, 548 - 52 - 10 - 80), want)
+
+
+# The search box: the matching rows of every tab move to a results page under their tab's name, and back.
+SEARCH_STATE = lua.eval("""function(window)
+    local labels, headers, page = {}, {}, nil
+    for _, f in ipairs(frames) do
+        if f.kind == "ScrollFrame" and f.shown then page = f end
+    end
+    local content
+    for _, c in ipairs(page.children) do if c.scrollWheel then content = c end end
+    for _, child in ipairs(content.children) do
+        if child.shown and child.label then table.insert(labels, child.label.text) end
+        if child.shown and child.tab then table.insert(headers, child.text.text) end
+    end
+    local empty = false
+    for _, f in ipairs(frames) do
+        if f.kind == "fontstring" and f.text == "No settings match." and f.shown then empty = true end
+    end
+    return table.concat(headers, ",") .. " | " .. table.concat(labels, ",") .. " | empty=" .. tostring(empty)
+        .. " reset=" .. tostring(window.resetButton.shown)
+end""")
+
+
+def type_search(text):
+    def run():
+        box = G.DoesItDieOptions.searchBox
+        box.SetText(box, text)
+        box.scripts.OnTextChanged(box, True)
+    return run
+
+
+step("search for glow", type_search("glow"))
+check("  the Effects tab's Glow rows, Reset this tab hidden", SEARCH_STATE(G.DoesItDieOptions),
+      "Effects | Glow,Glow size | empty=false reset=false")
+step("search for a choice's entry (skull)", type_search("SKULL"))
+check("  the icon choices of three tabs", SEARCH_STATE(G.DoesItDieOptions),
+      "Kill icon,Nameplates,Focus | Icon,Kill icon,Kill icon | empty=false reset=false")
+step("search for two words", type_search("glow size"))
+check("  only rows with both", SEARCH_STATE(G.DoesItDieOptions).split(" | ")[1].split(","),
+      ["Glow size"] * len(SEARCH_STATE(G.DoesItDieOptions).split(" | ")[1].split(",")))
+step("mouse wheel over a slider in the results", lambda: H.rowWidget("Glow size", "Slider").scripts.OnMouseWheel(
+    H.rowWidget("Glow size", "Slider"), 1))
+step("search for nothing that exists", type_search("zzzz"))
+check("  no rows, the empty note", SEARCH_STATE(G.DoesItDieOptions), " |  | empty=true reset=false")
+step("Escape clears the search", lambda: G.DoesItDieOptions.searchBox.scripts.OnEscapePressed(
+    G.DoesItDieOptions.searchBox))
+check("  back on a tab with Reset this tab", SEARCH_STATE(G.DoesItDieOptions).endswith("empty=false reset=true"), True)
+check("  every row back on its own tab", lua.eval("""function(frames)
+    for _, f in ipairs(frames) do
+        if f.searchTab and f.parent ~= f.searchTab.content then return f.label.text end
+    end
+    return "all home"
+end""")(G.frames), "all home")
+step("search, then a tab button leaves the results", lambda: (type_search("opacity")(), H.clickText("Marker")))
+check("  Marker tab's rows shown", "Fill opacity" in SEARCH_STATE(G.DoesItDieOptions), True)
+step("search, then click a result's tab header", lambda: (type_search("dash")(), H.clickText("Marker")))
+step("search, then close the window", lambda: (type_search("icon")(), G.DoesItDieOptions.Hide(G.DoesItDieOptions),
+                                              G.DoesItDieOptions.Show(G.DoesItDieOptions)))
+check("  reopens on the tabs", SEARCH_STATE(G.DoesItDieOptions).endswith("reset=true"), True)
 
 
 def copy_marker_look():
@@ -998,6 +1068,23 @@ check("  kill icon on its portrait", ns.attachStatus()[1], "EllesmereUI's portra
 check("    and attached there", "ATTACH portrait: EllesmereUIPortrait" in last_attach(), True)
 
 
+def eui_reverse(reversed, direction="auto"):
+    def run():
+        eui_target_bar.SetReverseFill(eui_target_bar, reversed)
+        G.DoesItDieDB.targetFillDirection = direction
+        H.update(0.2)
+    return run
+
+
+check("  marker fills from the left", G.DoesItDieRemaining.reverseFill is True, False)
+step("EllesmereUI's target health drains to the right", eui_reverse(True))
+check("  marker fills from the right too", G.DoesItDieRemaining.reverseFill, True)
+step("  Advanced: Target marker fills = From the left", eui_reverse(True, "leftToRight"))
+check("  marker fills from the left", G.DoesItDieRemaining.reverseFill, False)
+step("  back to auto, EllesmereUI's fill back to normal", eui_reverse(False))
+check("  marker fills from the left", G.DoesItDieRemaining.reverseFill, False)
+
+
 def portraits_off():
     lua.execute("EllesmereUIUnitFrames_Target.Portrait:GetParent():Hide()")
     H.fire("PLAYER_TARGET_CHANGED")
@@ -1574,6 +1661,7 @@ step("party message with the option off", lambda: H.fire("CHAT_MSG_ADDON", "Does
                                                          "Warlock-Realm"))
 check("  option off: target total unchanged", ns.tracking.targetRemainingDamage()[0], base_damage)
 check("party option is off by default", G.DoesItDieDB.partyDots, False)
+check("count crits is off by default", G.DoesItDieDB.countCrits, False)
 G.DoesItDieDB.partyDots = True
 step("party message with the option on", lambda: (H.update(0.3), H.fire("CHAT_MSG_ADDON", "DoesItDie", PARTY_MSG,
                                                                         "PARTY", "Warlock-Realm")))

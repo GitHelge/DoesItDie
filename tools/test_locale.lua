@@ -114,10 +114,11 @@ for _, case in ipairs(cases) do
         check(case, "combo points awarded", ns.locale.comboPointsAwarded(case.desc) or false, case.awarded)
     else
         -- English must read exactly as before, for every combo point count, except that thousands separators
-        -- are read now ("1,132" as 1132): v0.5.0 gets the text without them.
+        -- are read now ("1,132" as 1132): v0.5.0 gets the text without them. Arcane Missiles' rate per second
+        -- ("26 Arcane damage each second for 3 sec") is new with channel tracking: its expect above checks it.
         local plain = case.desc
         for _ = 1, 2 do plain = plain:gsub("(%d),(%d%d%d)%f[^%d]", "%1%2") end
-        for points = 0, 5 do
+        for points = 0, plain:find("damage each second for", 1, true) and -1 or 5 do
             local before = { upstreamParse(plain, points > 0 and points or nil) }
             local now = { addon.parseDot(case.desc, points > 0 and points or nil) }
             for i = 1, 4 do
@@ -178,7 +179,7 @@ ns.locale.register({
     end,
     isFinisher = function(desc) return desc:find("^Zorgfinish") ~= nil end,
     comboPointsAwarded = function(desc) return tonumber(desc:match("Zorgpunkt (%d+)")) end,
-    names = { ["Insect Swarm"] = { "Zwarm" }, ["Mind Flay"] = { "Zinnschinden" } },
+    names = { ["Insect Swarm"] = { "Zwarm" }, ["Drain Mana"] = { "Zinnschinden" } },
 })
 do
     local case = { lang = "other", source = "stub", name = "second language", id = 0 }

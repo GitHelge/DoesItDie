@@ -30,6 +30,7 @@ local IMMUNE_DROPS = 2
 local PROJECTILE_TRAVEL = 1.5
 local PROJECTILE_DOTS = {
     ["Serpent Sting"] = true, ["Fireball"] = true, ["Pyroblast"] = true, ["Frostfire Bolt"] = true,
+    ["Arcane Missiles"] = true, -- a channel: each missile lands a little after its tick (see channel.begin)
 }
 -- Once a DoT's tick size is known, same-school hits further off than this are someone else's (the Imp's
 -- Firebolt next to Immolate, white hits next to Rip). Ticks within one cast barely vary (15,15,15,16);
@@ -51,6 +52,7 @@ local KNOWN_TICK_INTERVALS = {
     ["Rip"] = 2,
     ["Rupture"] = 2,
     ["Scorpid Poison"] = 2,
+    ["Mind Flay"] = 1, -- channels (Classic's rhythm, unverified on Forever); Drain Soul ticks on the 3s default
 }
 
 -- DoTs whose ticks aren't even: each tick is the average tick times its factor (factors average 1, so the
@@ -66,16 +68,17 @@ end
 -- Descriptions that don't name their school (Siphon Life's, and in Chinese also Corruption's, Fireball's and
 -- Pyroblast's periodic part).
 local SCHOOL_BY_NAME = {
-    ["Siphon Life"] = 32, ["Corruption"] = 32, ["Fireball"] = 4, ["Pyroblast"] = 4,
+    ["Siphon Life"] = 32, ["Drain Life"] = 32, ["Corruption"] = 32, ["Fireball"] = 4, ["Pyroblast"] = 4,
 }
 
--- Read like DoTs but aren't one on the current target: ground/area effects, channels, traps, and
--- delayed damage (Wyvern Sting only starts after the sleep).
+-- Read like DoTs but aren't one on the current target: ground/area effects, channels that aren't damage (Drain
+-- Mana, Health Funnel) or whose tick rhythm is unknown (Starshards), traps, and delayed damage (Wyvern Sting only
+-- starts after the sleep). Single-target damage channels (Drain Life, Drain Soul, Mind Flay, Arcane Missiles) are
+-- tracked: see channel.begin.
 local IGNORED_SPELLS = {
     ["Rain of Fire"] = true, ["Hellfire"] = true, ["Blizzard"] = true, ["Flamestrike"] = true,
     ["Consecration"] = true, ["Hurricane"] = true, ["Volley"] = true,
-    ["Drain Life"] = true, ["Drain Soul"] = true, ["Drain Mana"] = true, ["Health Funnel"] = true,
-    ["Mind Flay"] = true, ["Arcane Missiles"] = true, ["Starshards"] = true,
+    ["Drain Mana"] = true, ["Health Funnel"] = true, ["Starshards"] = true,
     ["Explosive Trap"] = true, ["Wyvern Sting"] = true,
 }
 
@@ -100,6 +103,23 @@ local STACKING_DOTS = { ["Lacerate"] = { cap = 5, class = "DRUID" }, ["Scorpid P
 -- one ("You may only have 1 target Rooted at a time") the same way: the old mob's next tick doesn't come.
 local BREAKABLE_ROOTS = { ["Entangling Roots"] = true }
 
+-- Nature's Grasp: "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots
+-- (Rank N)". The buff casts the roots, not the player, so no cast event says when or on whom (player feedback
+-- 2026-12-01: those roots never showed). It's armed like a trap (armedTrap, .grasp): the moment is the next melee
+-- hit on the player (UNIT_COMBAT "player", Physical WOUND/ABSORB/BLOCK), which shows the roots on the target at
+-- once (trapPreview); the DoT is then confirmed on the mob that takes a Nature tick one interval later. Only then:
+-- a druid's Wrath and Moonfire are Nature too, so an unmatched Nature hit alone can't spring it as it does a trap.
+-- Sized from the named rank's Entangling Roots tooltip: the player's own rank (Classic IDs, so learned sizes are
+-- shared with cast roots), else the roots the buff casts (Classic IDs), else the highest known rank by name.
+-- Unverified on Forever: that its roots deal the cast spell's damage, and their first tick one interval after.
+local GRASP = {
+    spells = { ["Nature's Grasp"] = true },
+    roots = "Entangling Roots",
+    rankIDs = { 339, 1062, 5195, 5196, 9852, 9853 },           -- Entangling Roots by rank
+    procIDs = { 19975, 19974, 19973, 19972, 19971, 19970 },     -- the roots Nature's Grasp casts, by rank
+    window = 0.75, -- around trigger + one interval: the melee event and the root land in the same instant or so
+}
+
 -- Debuffs the player puts on a mob that increase the damage of some of their DoTs on it. Bonus and duration are read
 -- from the spell's description when possible (falling back to the defaults below for non-English clients). `affects`
 -- is a name-keyed table in NAME_TABLES too, so localized spell names match through Locale.lua.
@@ -111,7 +131,7 @@ local DAMAGE_AMPLIFIERS = {
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
-    STACKING_DOTS, BREAKABLE_ROOTS, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS }
+    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -135,6 +155,9 @@ local DEFAULTS = {
     execOffsetY = 4,
     execPlates = true,  -- the same icon on enemy nameplates (right of the bar; the kill icon's default is left)
     execPlateSize = 18,
+    execPlatePosition = "right",
+    execPlateOffsetX = 0,
+    execPlateOffsetY = 0,
     -- Damage marker
     showMarkers = true,
     fillTexture = "stripes",
@@ -169,6 +192,9 @@ local DEFAULTS = {
     -- a known replacement target frame (EllesmereUI's) if there is one, else Blizzard's.
     customHealthBar = "",
     customIconAnchor = "",
+    -- Which end the target marker fills from: auto follows the health bar's own reverse fill (EllesmereUI's
+    -- target frame can drain to the right; CurseForge request, 2026-12-01).
+    targetFillDirection = "auto",
     -- Focus frame (Focus.lua): the marker on it too, on a custom bar or the one found, in its own look (Focus tab)
     focusMode = "markerIcon",
     customFocusHealthBar = "",
@@ -191,6 +217,7 @@ local DEFAULTS = {
     -- Accuracy
     waitFirstTick = "off",
     estimateDuringCast = true,
+    countCrits = false,  -- the estimate's average with crits instead of without (see CRIT); off: no kill called early
     uiLanguage = "auto", -- the options window's language (Locale.lua): "auto" or a language tag
     -- Nameplates (Nameplates.lua): their own look, since enemy plates are red. Defaults read well on red.
     nameplateMode = "markerIcon",
@@ -366,6 +393,12 @@ local function parseDot(desc, comboPoints)
     end
     if total and duration > 0 then return total, school, duration end
 
+    -- Arcane Missiles: "causing 209 Arcane damage each second for 5 sec".
+    local each, eachWords, eachLasts = desc:match("(%d+)%s*([%a ]-)%s*damage each second for (%d+%.?%d*) sec")
+    if each and tonumber(eachLasts) > 0 then
+        eachLasts = tonumber(eachLasts)
+        return tonumber(each) * math.floor(eachLasts + 0.5), schoolFromWords(eachWords), eachLasts, 1
+    end
     local amount, words, every = desc:match("(%d+)%s*([%a ]-)%s*damage every (%d+%.?%d*) sec")
     if not amount then
         amount, every = desc:match("(%d+) health.-every (%d+%.?%d*) sec")
@@ -483,6 +516,77 @@ local function isWaiting(dot)
     return db.waitFirstTick == "unsure" and dot.unsure
 end
 
+-- Crits. By default the estimate leaves them out (no kill called early): ticks are expected at their normal size,
+-- and the damage meter's totals have the crits taken out before they become a tick size (learnFromMeter). With
+-- "Count crits" on (countCrits, player request), each DoT's remaining damage is its average with crits instead:
+-- times 1 + crit rate x (multiplier - 1). The rate is what was seen for that spell (db.crits[name]: ticks, crits,
+-- from UNIT_COMBAT's CRITICAL flag, which stays readable when amounts are hidden), pulled toward the character
+-- sheet's crit chance until CRIT_PRIOR_TICKS ticks are seen. Multipliers as in Execute.lua (spells 1.5x, physical
+-- 2x); unverified for DoT ticks on Forever.
+local CRIT = { spellMultiplier = 1.5, physicalMultiplier = 2, priorTicks = 10, keepTicks = 200, sheet = {},
+    sheetReadAt = {} }
+
+-- The character sheet's crit chance (0-1) for a school: melee for Physical, else the school's spell crit. Readable
+-- out of combat, so the last readable value is kept for combat. Reread at most every 5 s.
+function CRIT.sheetChance(school)
+    local index = 0 -- melee
+    if school ~= 1 then
+        index = 2 -- Holy, when the mask names nothing else
+        for i = 1, 6 do
+            if school % (2 ^ (i + 1)) >= 2 ^ i then index = i + 1; break end
+        end
+    end
+    local now = GetTime()
+    if not CRIT.sheetReadAt[index] or now - CRIT.sheetReadAt[index] > 5 then
+        CRIT.sheetReadAt[index] = now
+        local ok, chance
+        if index == 0 then
+            ok, chance = pcall(GetCritChance)
+        else
+            ok, chance = pcall(GetSpellCritChance, index)
+        end
+        if ok and not isSecret(chance) and type(chance) == "number" then
+            CRIT.sheet[index] = math.max(0, math.min(100, chance)) / 100
+        end
+    end
+    return CRIT.sheet[index] or 0
+end
+
+function CRIT.multiplier(school)
+    return school == 1 and CRIT.physicalMultiplier or CRIT.spellMultiplier
+end
+
+-- How often this spell's ticks crit (0-1): seen ticks, starting from the sheet's chance.
+function CRIT.rate(name, school)
+    local seen = db.crits and name and db.crits[name]
+    local ticks, crits = seen and seen.ticks or 0, seen and seen.crits or 0
+    local prior = CRIT.priorTicks
+    return (crits + prior * CRIT.sheetChance(school)) / (ticks + prior)
+end
+
+-- A tick of `dot` landed; isCrit nil = its flag wasn't readable (not counted).
+function CRIT.note(dot, isCrit)
+    if isCrit == nil or not dot.name then return end
+    db.crits = db.crits or {}
+    local seen = db.crits[dot.name]
+    if not seen then
+        seen = { ticks = 0, crits = 0 }
+        db.crits[dot.name] = seen
+    end
+    seen.ticks = seen.ticks + 1
+    if isCrit then seen.crits = seen.crits + 1 end
+    if seen.ticks > CRIT.keepTicks then -- old fights fade, so gear changes catch up
+        seen.ticks, seen.crits = seen.ticks / 2, seen.crits / 2
+    end
+end
+
+-- What the remaining damage is multiplied by: 1 unless "Count crits" is on.
+function CRIT.factor(dot)
+    if not db.countCrits then return 1 end
+    return 1 + CRIT.rate(dot.name, dot.school) * (CRIT.multiplier(dot.school) - 1)
+end
+ns.crit = CRIT
+
 -- Real tick sizes from Blizzard's damage meter. Forever hides UNIT_COMBAT amounts in combat (issue #26), so ticks
 -- are matched on school and timing and teach no size. After combat the damage meter's per-spell totals are
 -- readable, so each DoT's total over the ticks counted this combat is its real average tick (Agony's ticks are
@@ -503,8 +607,8 @@ local function tallyFor(dot)
     if not dot.tickKey then return nil end
     local t = combatTally[dot.tickKey]
     if not t then
-        t = { spellID = dot.spellID, name = dot.name, factors = 0, ticks = 0,
-            descTick = dot.total / dot.totalTicks, dots = {} }
+        t = { spellID = dot.spellID, name = dot.name, school = dot.school, factors = 0, ticks = 0,
+            critFactors = 0, unknownFactors = 0, crits = 0, descTick = dot.total / dot.totalTicks, dots = {} }
         combatTally[dot.tickKey] = t
     end
     return t
@@ -523,11 +627,18 @@ local function tallyCast(dot, direct)
     end
 end
 
-local function tallyHiddenTick(dot, factor)
+-- isCrit nil: the tick's crit flag wasn't readable (learnFromMeter then expects the spell's usual crit rate).
+local function tallyHiddenTick(dot, factor, isCrit)
     local t = tallyFor(dot)
     if t then
         t.factors = t.factors + factor
         t.ticks = t.ticks + 1
+        if isCrit then
+            t.critFactors = t.critFactors + factor
+            t.crits = t.crits + 1
+        elseif isCrit == nil then
+            t.unknownFactors = t.unknownFactors + factor
+        end
     end
 end
 
@@ -1035,6 +1146,170 @@ local function forgetPreFixLearning(spellID, total, desc)
         and ("forgot sizes learned under the old reading: " .. table.concat(forgot, ", ")) or "nothing learned to forget"))
 end
 
+-- Channels (Drain Life, Drain Soul, Mind Flay, Arcane Missiles): tracked like any DoT from their cast, plus the
+-- player's own channel events, which say what a DoT can't: when the channel really started and ends.
+-- * Start (UNIT_SPELLCAST_CHANNEL_START): UnitChannelInfo's start and end replace the cast's timing, and the
+--   tooltip's tick count is spread over the real length, so haste shortens the interval instead of losing ticks.
+-- * Pushback (UNIT_SPELLCAST_CHANNEL_UPDATE): damage taken moves the end earlier; the ticks keep their rhythm and the
+--   ones past the new end are no longer counted.
+-- * Stop (UNIT_SPELLCAST_CHANNEL_STOP): moving, an interrupt or a cancel ends it now; nothing more is counted.
+-- CHANNEL_START and the cast's SUCCEEDED may come in either order: whichever comes first waits up to
+-- CHANNEL_MATCH_SECONDS for the other (pending: the start's timing; recent: the cast's DoT). Expiry is the channel's
+-- end plus how late its ticks land (channelShift, set by anchorTick): Arcane Missiles' missiles are still in flight
+-- when the channel ends. Unverified on Forever: the events, UnitChannelInfo being readable, the event order.
+local CHANNEL_MATCH_SECONDS = 1
+local CHANNEL_END_SLACK = 0.15  -- a stop this close to the end is the channel finishing, not cut short
+local channel = { pending = nil, recent = nil, dot = nil }
+
+-- The player's channel from UnitChannelInfo: start and end on GetTime's clock, and its spell ID. Nil when not
+-- channeling or unreadable.
+function channel.read()
+    if not UnitChannelInfo then return end
+    local ok, _, _, _, startMS, endMS, _, _, spellID = pcall(UnitChannelInfo, "player")
+    if not ok or isSecret(startMS) or isSecret(endMS) or type(startMS) ~= "number" or type(endMS) ~= "number"
+        or endMS <= startMS then
+        return
+    end
+    return startMS / 1000, endMS / 1000, not isSecret(spellID) and spellID or nil
+end
+
+function channel.setEnd(dot, endAt)
+    dot.channelEndAt = endAt
+    dot.expiresAt = endAt + (dot.channelShift or 0)
+end
+
+function channel.ticksLeft(dot)
+    return math.max(0, math.floor((dot.expiresAt - dot.nextTickAt + 0.05) / dot.interval) + 1)
+end
+
+-- The cast's DoT is a channel: take its real timing (when UnitChannelInfo can be read) and follow its events.
+function channel.begin(dot, startAt, endAt)
+    dot.channel = true
+    channel.dot = dot
+    if not startAt or dot.ticksSeen > 0 then
+        trace("CHANNEL " .. tostring(dot.name) .. " started (timing unreadable: the tooltip's is kept)")
+        return
+    end
+    local length = endAt - startAt
+    dot.duration, dot.interval = length, length / dot.totalTicks
+    dot.appliedAt, dot.channelStartAt, dot.nextTickAt = startAt, startAt, startAt + dot.interval
+    channel.setEnd(dot, endAt)
+    trace(string.format("CHANNEL %s started: %.2fs, %d ticks every %.2fs", tostring(dot.name), length,
+        dot.totalTicks, dot.interval))
+end
+
+-- From onPlayerCast, for every new DoT: a channel start that came first claims it, else it waits for one.
+function channel.cast(dot, spellID, now)
+    local pending = channel.pending
+    channel.pending = nil
+    if pending and pending.spellID == spellID and now - pending.at <= CHANNEL_MATCH_SECONDS then
+        channel.begin(dot, pending.startAt, pending.endAt)
+    else
+        channel.recent = { dot = dot, spellID = spellID, at = now }
+    end
+end
+
+-- UNIT_SPELLCAST_CHANNEL_START (player). Returns true when a DoT's timing changed.
+function channel.onStart(spellID)
+    if isSecret(spellID) then return end
+    local startAt, endAt = channel.read()
+    local recent, now = channel.recent, GetTime()
+    channel.recent = nil
+    if recent and recent.spellID == spellID and now - recent.at <= CHANNEL_MATCH_SECONDS then
+        channel.begin(recent.dot, startAt, endAt)
+        return true
+    end
+    channel.pending = { spellID = spellID, startAt = startAt, endAt = endAt, at = now }
+end
+
+-- UNIT_SPELLCAST_CHANNEL_UPDATE (player): pushback. Returns true when the end moved.
+function channel.onUpdate()
+    local dot = channel.dot
+    if not dot or not dot.channelStartAt then return end
+    local startAt, endAt = channel.read()
+    if not endAt or math.abs(startAt - dot.channelStartAt) > 0.05 or math.abs(endAt - dot.channelEndAt) < 0.01 then
+        return
+    end
+    local moved = endAt - dot.channelEndAt
+    channel.setEnd(dot, endAt)
+    trace(string.format("CHANNEL %s pushed back: ends %.2fs %s, %d tick(s) left", tostring(dot.name),
+        math.abs(moved), moved < 0 and "earlier" or "later", channel.ticksLeft(dot)))
+    return true
+end
+
+-- UNIT_SPELLCAST_CHANNEL_STOP (player). Returns true when the channel was cut short.
+function channel.onStop()
+    local dot = channel.dot
+    if not dot then return end
+    -- Still channeling: this stop was for the channel the current one replaced (a Mind Flay recast whose old stop
+    -- came late). The client reports no channel any more once its own one stops.
+    if channel.read() then
+        trace("CHANNEL stop ignored: " .. tostring(dot.name) .. " is still channeling")
+        return
+    end
+    channel.dot = nil
+    local now = GetTime()
+    local endAt = dot.channelEndAt or (dot.expiresAt - (dot.channelShift or 0))
+    if now >= endAt - CHANNEL_END_SLACK then return end
+    channel.setEnd(dot, now)
+    trace(string.format("CHANNEL %s stopped %.2fs early, %d tick(s) still landing", tostring(dot.name), endAt - now,
+        channel.ticksLeft(dot)))
+    return true
+end
+
+-- Nature's Grasp cast: arms its roots (see GRASP). The size comes from the first Entangling Roots tooltip that reads.
+function GRASP.arm(spellID, name, desc)
+    if type(desc) ~= "string" or isSecret(desc) then return end
+    local rank = tonumber(desc:match("%(%a+ (%d+)%)")) -- "(Rank 6)"
+    local candidates = {}
+    if rank then
+        candidates[#candidates + 1] = GRASP.rankIDs[rank]
+        candidates[#candidates + 1] = GRASP.procIDs[rank]
+    end
+    local okInfo, info = pcall(function() return C_Spell.GetSpellInfo(GRASP.roots) end)
+    if okInfo and type(info) == "table" and not isSecret(info.spellID) then candidates[#candidates + 1] = info.spellID end
+    local rootsID, total, school, duration, interval
+    for _, id in ipairs(candidates) do
+        local ok, rootsName, rootsDesc = pcall(spellNameAndDescription, id)
+        if ok and type(rootsDesc) == "string" and not isSecret(rootsDesc) then
+            total, school, duration, interval = parseDot(rootsDesc, 1)
+            if total then rootsID = id; break end
+        end
+    end
+    if not total then
+        trace(string.format("GRASP %s (id %d): no Entangling Roots tooltip read for rank %s, not tracked", name,
+            spellID, tostring(rank)))
+        return
+    end
+    local now = GetTime()
+    armedTrap = { spellID = rootsID, name = GRASP.roots, total = total, school = SCHOOL_BY_NAME[GRASP.roots] or school,
+        duration = duration, interval = interval or KNOWN_TICK_INTERVALS[GRASP.roots] or DEFAULT_TICK_INTERVAL,
+        placedAt = now, expiresAt = now + (tonumber(desc:match("Lasts (%d+) sec")) or 45),
+        charges = tonumber(desc:match("[Nn]ext (%d+) melee")) or 1, grasp = true }
+    trapPreview = nil
+    trace(string.format("GRASP %s (id %d) armed: roots id %d, %d dmg over %ss, %d charge(s), until %.0fs from now",
+        name, spellID, rootsID, total, duration, armedTrap.charges, armedTrap.expiresAt - now))
+end
+
+-- An armed trap or Nature's Grasp has been used (sprung, or its roots never ticked): one charge less.
+function GRASP.useTrap()
+    local trap = armedTrap
+    if trap and trap.grasp and (trap.charges or 1) > 1 then
+        trap.charges, trap.triggeredAt = trap.charges - 1, nil
+    else
+        armedTrap = nil
+    end
+end
+
+-- Whether an armed trap's first tick may land now. A Nature's Grasp only one interval after the melee hit that
+-- triggered it (Wrath and Moonfire are Nature too); a trap any time from one interval after placing.
+function GRASP.firstTickDue(trap, now)
+    if trap.grasp then
+        return trap.triggeredAt ~= nil and math.abs(now - trap.triggeredAt - trap.interval) <= GRASP.window
+    end
+    return now >= trap.placedAt + trap.interval - TICK_MATCH_WINDOW
+end
+
 -- Returns the target key the DoT was applied to, or nil if the cast wasn't a tracked DoT.
 local function onPlayerCast(spellID, castGUID)
     local key = castTargetKey(castGUID)
@@ -1049,6 +1324,7 @@ local function onPlayerCast(spellID, castGUID)
         -- Only one Fire trap can be active: any new one (Explosive Trap too) replaces the armed one.
         if armedTrap and desc:find("Fire trap") then armedTrap = nil end
     end
+    if GRASP.spells[name] then return GRASP.arm(spellID, name, desc) end
     if IGNORED_SPELLS[name] then return end
     local ampSpec = DAMAGE_AMPLIFIERS[name]
     if ampSpec and ampSpec.class and select(2, UnitClass("player")) ~= ampSpec.class then ampSpec = nil end
@@ -1118,10 +1394,11 @@ local function onPlayerCast(spellID, castGUID)
         trace(string.format("IMMUNE? %s never ticked on this creature type before (%s): waiting for its first tick",
             name, dot.immuneKey))
     end
+    dot.name = dot.name or name
+    channel.cast(dot, spellID, now)
     lastDotCast = { key = key, name = name, dot = dot, previous = previous, at = now,
         comboRead = isFinisher and comboSource == "read" and comboPoints or nil,
         builderRead = awarded and pointsBefore or nil, awarded = awarded }
-    dot.name = dot.name or name
     tallyCast(dot, isFinisher and 0 or parseDirectPart(desc)) -- a finisher's point table is no upfront hit
     local learned = tickKey and db.ticks[tickKey]
     -- The starting estimate is shaky without a learned tick size (description numbers leave out spell power
@@ -1282,6 +1559,11 @@ local function anchorTick(dot, index, now)
     -- expiry based on the cast event would otherwise cut off the final tick.
     local tickIndex = math.max(1, math.floor((now - dot.appliedAt) / dot.interval + 0.5))
     dot.expiresAt = now + (dot.totalTicks - tickIndex) * dot.interval
+    -- A channel ends with the channel (pushed back or stopped), as late as its ticks land.
+    if dot.channelEndAt and dot.channelStartAt then
+        dot.channelShift = now - (dot.channelStartAt + tickIndex * dot.interval)
+        dot.expiresAt = dot.channelEndAt + dot.channelShift
+    end
     return tickIndex
 end
 
@@ -1342,6 +1624,7 @@ local function recordTick(dot, amount, isCrit, index, now)
     dot.ticksSeen = dot.ticksSeen + 1
     dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = amount, factor, isCrit
     dot.offBeatCandidate = nil
+    CRIT.note(dot, isCrit)
     if not isCrit and amount > 0 then
         dot.tickSum = dot.tickSum + amount / factor
         dot.normalTicks = dot.normalTicks + 1
@@ -1358,8 +1641,8 @@ end
 local function springTrap(key, unit, amount, school, isCrit, now)
     local trap = armedTrap
     if not trap or school ~= trap.school then return false end
-    if now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then armedTrap = nil; return false end
-    if now < trap.placedAt + trap.interval - TICK_MATCH_WINDOW then return false end
+    if not trap.grasp and now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then armedTrap = nil; return false end
+    if not GRASP.firstTickDue(trap, now) then return false end
     local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
         trap.interval, now - trap.interval)
     dot.targetKey = key
@@ -1371,9 +1654,10 @@ local function springTrap(key, unit, amount, school, isCrit, now)
         if isCrit then low, high = low * CRIT_MIN_RATIO, high * CRIT_MAX_RATIO end
         if amount < low or amount > high then return false end
     end
-    armedTrap = nil
+    GRASP.useTrap()
     dotsByTarget[key] = dotsByTarget[key] or {}
     dotsByTarget[key][trap.name] = dot
+    if trap.grasp then trapPreview = nil; combatUntracked[trap.spellID] = true end
     local tickIndex = recordTick(dot, amount, isCrit, 1, now)
     trace(string.format("TRAP %s sprung on %s: first tick %d%s %.1fs after placing (tick %d/%d)", trap.name, unit,
         amount, isCrit and " CRIT" or "", now - trap.placedAt, tickIndex, dot.totalTicks))
@@ -1390,25 +1674,33 @@ local function springTrapHidden(key, unit, school, now)
     local trap = armedTrap
     if not trap or school ~= trap.school then return false end
     local age = now - trap.placedAt
-    if now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then
+    if not trap.grasp and now > trap.expiresAt + trap.interval + TICK_MATCH_WINDOW then
         trace(string.format("TRAP %s expired after %.0fs with no first tick", trap.name, age))
         armedTrap = nil
         return false
     end
-    if now < trap.placedAt + trap.interval - TICK_MATCH_WINDOW then
-        trace(string.format("TRAP %s: school %d hit %.1fs after placing, before its first tick could land",
-            trap.name, school, age))
+    if not GRASP.firstTickDue(trap, now) then
+        if not trap.grasp then
+            trace(string.format("TRAP %s: school %d hit %.1fs after placing, before its first tick could land",
+                trap.name, school, age))
+        end
         return false
     end
     local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
         trap.interval, now - trap.interval)
-    armedTrap = nil
+    GRASP.useTrap()
     dotsByTarget[key] = dotsByTarget[key] or {}
     dotsByTarget[key][trap.name] = dot
     -- In this combat's tally so the damage meter can teach the trap's real tick size after the fight (a trap isn't
     -- a cast, so nothing else would put it there; the description's share is only a guess, e.g. it leaves out
-    -- attack power).
-    tallyCast(dot, 0)
+    -- attack power). Not Nature's Grasp's roots: their meter row may be another spell ID than the size they share
+    -- with cast roots, so that combat teaches the roots nothing.
+    if trap.grasp then
+        trapPreview = nil
+        combatUntracked[trap.spellID] = true
+    else
+        tallyCast(dot, 0)
+    end
     -- No amount to record, so count this tick by hand and let it anchor the rhythm (as a cast DoT's first hidden
     -- tick does).
     dot.ticksSeen = 1
@@ -1426,7 +1718,9 @@ end
 local TRAP_AURA_MIN_AGE = 0.1 -- an aura that was already on the mob before the placement isn't the trap
 local function startTrapPreview()
     local trap = armedTrap
-    if not trap or trapPreview then return end
+    -- Nature's Grasp previews from the melee hit that triggers it (GRASP.triggered); auras change on a druid's
+    -- target all the time (Moonfire, Faerie Fire, Insect Swarm).
+    if not trap or trapPreview or trap.grasp then return end
     local now = GetTime()
     if now - trap.placedAt < TRAP_AURA_MIN_AGE then return end
     -- A trap that never sprang is gone after its lifetime; an aura after that is something else (seen minutes
@@ -1444,6 +1738,32 @@ local function startTrapPreview()
     trapPreview = { key = key, dot = dot }
     trace(string.format("TRAP %s fired (target aura) %.1fs after placing: showing %d over %ss from now",
         trap.name, now - trap.placedAt, trap.total, trap.duration))
+end
+
+-- A melee hit on the player while Nature's Grasp is armed: its roots are going on the attacker now. Which mob hit
+-- isn't reported, so they're shown on the target right away (usually the one beating on you), and the Nature tick
+-- one interval later confirms them there or starts them on the mob that takes it (see springTrapHidden).
+function GRASP.triggered(now)
+    local trap = armedTrap
+    if not trap or not trap.grasp or trap.triggeredAt then return end
+    if now > trap.expiresAt then
+        trace("GRASP Nature's Grasp ran out unused")
+        armedTrap = nil
+        return
+    end
+    trap.triggeredAt = now
+    local key = unitKey("target")
+    local ok, attackable = pcall(UnitCanAttack, "player", "target")
+    local shown = key and not (ok and attackable == false)
+    if shown then
+        local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
+            trap.interval, now)
+        dot.name = trap.name
+        trapPreview = { key = key, dot = dot }
+    end
+    trace(string.format("GRASP triggered by a melee hit %.1fs after casting: roots %s", now - trap.placedAt,
+        shown and "shown on the target until their first tick" or "waiting for their first tick"))
+    return shown and key or nil
 end
 
 -- Returns the target key when this hit was the first tick of a DoT that was waiting for it (so the display
@@ -1488,7 +1808,8 @@ local function countHiddenTickOnSchedule(dot, index)
     return index
 end
 
-local function onHiddenAmountHit(key, unit, school)
+-- isCrit: the hit's CRITICAL flag, nil when it wasn't readable.
+local function onHiddenAmountHit(key, unit, school, isCrit)
     local dots = dotsByTarget[key]
     if not dots and not armedTrap then return end
     local now = GetTime()
@@ -1520,10 +1841,15 @@ local function onHiddenAmountHit(key, unit, school)
             trapPreview = nil
             if reached <= TICK_MATCH_WINDOW then
                 local placedAt = armedTrap and armedTrap.placedAt
-                armedTrap = nil
+                local grasp = armedTrap and armedTrap.grasp
+                GRASP.useTrap()
                 dotsByTarget[key] = dotsByTarget[key] or {}
                 dotsByTarget[key][dot.name] = dot
-                tallyCast(dot, 0) -- the meter can teach the trap's real tick size after the fight
+                if grasp then
+                    combatUntracked[dot.spellID] = true -- see springTrapHidden
+                else
+                    tallyCast(dot, 0) -- the meter can teach the trap's real tick size after the fight
+                end
                 dot.ticksSeen = 1
                 dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = 0, 1, false
                 local tickIndex = anchorTick(dot, 1, now)
@@ -1550,9 +1876,10 @@ local function onHiddenAmountHit(key, unit, school)
         tickIndex = anchorTick(best, bestIndex, now)
     end
     hit.fed[bestName] = true
-    tallyHiddenTick(best, best.lastTickShape)
-    trace(string.format("TICK %s (amount hidden) on %s (tick %d/%d, expecting %.1f for this tick)%s", bestName,
-        unit, tickIndex, best.totalTicks, expectedTick(best) * best.lastTickShape,
+    tallyHiddenTick(best, best.lastTickShape, isCrit)
+    CRIT.note(best, isCrit)
+    trace(string.format("TICK %s (amount hidden)%s on %s (tick %d/%d, expecting %.1f for this tick)%s", bestName,
+        isCrit and " CRIT" or "", unit, tickIndex, best.totalTicks, expectedTick(best) * best.lastTickShape,
         wasWaiting and ", now shown" or ""))
     if wasWaiting then return key end
 end
@@ -1605,7 +1932,12 @@ local function learnFromMeter(spells, counted)
             for _, dot in ipairs(t.dots) do
                 if not dot.avoided and dot.directPart then direct = direct + dot.directPart end
             end
-            local ratio = total / (direct + t.descTick * t.factors)
+            -- Crits out (see CRIT): each crit tick counts as its multiplier's worth of normal ticks, so the size
+            -- learned is a normal tick's. Ticks whose crit flag was unreadable count at the spell's usual rate.
+            local extra = CRIT.multiplier(t.school) - 1
+            local critFactors = (t.critFactors or 0)
+                + (t.unknownFactors or 0) * CRIT.rate(t.name, t.school)
+            local ratio = total / (direct + t.descTick * (t.factors + critFactors * extra))
             if ratio < LEARN_RATIO_MIN or ratio > LEARN_RATIO_MAX then
                 trace(string.format("LEARN %s skipped: meter %d over %d tick(s) is %.2fx the description", name,
                     total, t.ticks, ratio))
@@ -1618,8 +1950,10 @@ local function learnFromMeter(spells, counted)
                 db.tickWeights[key] = weight + t.factors
                 dropSnapshots(key)
                 learned = learned + 1
-                trace(string.format("LEARN %s: meter %d over %d tick(s)%s = %.1f per tick (description %.1f), saved %.1f",
-                    name, total, t.ticks, direct > 0 and " minus upfront hit" or "", tick, t.descTick, db.ticks[key]))
+                trace(string.format("LEARN %s: meter %d over %d tick(s)%s%s = %.1f per tick (description %.1f), saved %.1f",
+                    name, total, t.ticks, direct > 0 and " minus upfront hit" or "",
+                    critFactors > 0 and string.format(", %d crit(s) out", t.crits or 0) or "", tick, t.descTick,
+                    db.ticks[key]))
             end
         end
     end
@@ -1632,13 +1966,23 @@ local function onUnitCombat(unit, action, flag, amount, school)
     -- A fully absorbed tick still landed (a shield ate it): it proves the DoT is on and keeps its rhythm, so ABSORB
     -- matches like WOUND, but a 0 never feeds tick sizes. With two DoTs it could be, it's ignored.
     local absorbed = action == "ABSORB"
+    -- A melee attack striking you springs Nature's Grasp (a dodge or parry doesn't; a block or absorb still struck).
+    if unit == "player" then
+        if armedTrap and armedTrap.grasp and (action == "WOUND" or absorbed or action == "BLOCK")
+            and (isSecret(school) or school == 1) then
+            return GRASP.triggered(GetTime())
+        end
+        return
+    end
     if not AVOIDED_ACTIONS[action] and action ~= "WOUND" and not absorbed then return end
     local key = unitKey(unit)
     if not key then return end
     if AVOIDED_ACTIONS[action] then return onAvoided(key, action, school) end
     if action == "WOUND" or absorbed then onHit(key, school) end
     if isSecret(amount) and not isSecret(school) and type(school) == "number" then
-        return onHiddenAmountHit(key, unit, school)
+        local isCrit
+        if not isSecret(flag) then isCrit = flag == "CRITICAL" end
+        return onHiddenAmountHit(key, unit, school, isCrit)
     end
     if isSecret(amount) or isSecret(school) or type(amount) ~= "number" then return end
     local isCrit = not isSecret(flag) and flag == "CRITICAL"
@@ -1694,7 +2038,8 @@ local function onUnitCombat(unit, action, flag, amount, school)
             local reached = distanceToExpectedTick(dot, now)
             trapPreview = nil
             if reached <= TICK_MATCH_WINDOW and plausibleTickAmount(dot, amount, isCrit, 1, now) then
-                armedTrap = nil
+                if armedTrap and armedTrap.grasp then combatUntracked[dot.spellID] = true end
+                GRASP.useTrap()
                 dotsByTarget[key] = dotsByTarget[key] or {}
                 dotsByTarget[key][dot.name] = dot
                 local tickIndex = recordTick(dot, amount, isCrit, 1, now)
@@ -1741,6 +2086,18 @@ local function housekeep(now)
             armedTrap.noPreview[trapPreview.key] = true
         end
         trapPreview = nil
+    end
+    -- Nature's Grasp whose roots never ticked one interval after the hit that triggered it (immune, or out of sight),
+    -- or that ran out unused.
+    local trap = armedTrap
+    if trap and trap.grasp then
+        if trap.triggeredAt and now > trap.triggeredAt + trap.interval + GRASP.window then
+            trace("GRASP roots: no first tick seen after the melee hit (immune, or the attacker out of sight)")
+            GRASP.useTrap()
+        elseif not trap.triggeredAt and now > trap.expiresAt then
+            trace("GRASP Nature's Grasp ran out unused")
+            armedTrap = nil
+        end
     end
     for key, dots in pairs(dotsByTarget) do
         for name, dot in pairs(dots) do
@@ -1793,10 +2150,18 @@ local function housekeep(now)
 end
 
 local function remainingDamage(dot)
-    if dot.nextTickAt > dot.expiresAt + dot.interval / 2 then return 0 end
-    local ticksLeft = math.floor((dot.expiresAt - dot.nextTickAt) / dot.interval + 0.5) + 1
+    local ticksLeft
+    if dot.channel then
+        -- A channel's end is exact (and a pushback can land it anywhere between ticks): no rounding up.
+        ticksLeft = channel.ticksLeft(dot)
+        if ticksLeft == 0 then return 0 end
+    else
+        if dot.nextTickAt > dot.expiresAt + dot.interval / 2 then return 0 end
+        ticksLeft = math.floor((dot.expiresAt - dot.nextTickAt) / dot.interval + 0.5) + 1
+    end
+    local crits = CRIT.factor(dot)
     local hasAmps = dot.targetKey and ampsByTarget[dot.targetKey] ~= nil
-    if not dot.shape and not hasAmps then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) end
+    if not dot.shape and not hasAmps then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) * crits end
     local average, total = expectedTick(dot), 0
     local first = math.max(1, dot.totalTicks - ticksLeft + 1)
     for offset = 0, ticksLeft - 1 do
@@ -1804,7 +2169,7 @@ local function remainingDamage(dot)
         local tickAt = dot.nextTickAt + offset * dot.interval
         total = total + average * tickMultiplier(dot, number, tickAt)
     end
-    return total
+    return total * crits
 end
 
 -- Remaining damage per DoT on a mob (by unitKey), oldest application first. DoTs still waiting for their first
@@ -1900,6 +2265,7 @@ function ns.resetLearnedTicks()
     if db.tickWeights then wipe(db.tickWeights) end
     if ns.forgetExecuteLearning then ns.forgetExecuteLearning() end
     if db.immune then wipe(db.immune) end
+    if db.crits then wipe(db.crits) end
     dropSnapshots()
     print(T("Learned tick sizes cleared."))
 end
@@ -2000,6 +2366,10 @@ frame:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
+-- Channels: their real start and end, pushback and being cut short (see channel.begin).
+frame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player")
+frame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_UPDATE", "player")
+frame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_STOP", "player")
 frame:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")   -- keeps a recent combo point reading as backup
 frame:RegisterEvent("UNIT_COMBAT")
 -- The target's auras are secret in combat, but the event itself still fires when one changes: that's what tells the
@@ -2070,6 +2440,16 @@ frame:SetScript("OnEvent", function(self, event, ...)
         or event == "UNIT_SPELLCAST_INTERRUPTED" then
         local _, castGUID, spellID = ...
         if onCastEnded(event, castGUID, spellID) then ns.refresh() end
+
+    elseif event == "UNIT_SPELLCAST_CHANNEL_START" then
+        local _, _, spellID = ...
+        if channel.onStart(spellID) then ns.refresh() end
+
+    elseif event == "UNIT_SPELLCAST_CHANNEL_UPDATE" then
+        if channel.onUpdate() then ns.refresh() end
+
+    elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
+        if channel.onStop() then ns.refresh() end
 
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         local _, castGUID, spellID = ...
