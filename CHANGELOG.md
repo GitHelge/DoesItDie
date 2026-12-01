@@ -1,5 +1,9 @@
 # DoesItDie
 
+## Unreleased
+
+- **Move the execute icon on nameplates.** It always sat right of the health bar, where some nameplate addons (Plater) draw over it. The Kill icon tab now has a position (right, left or above the bar) and horizontal and vertical offsets for it. Thanks to tuwzz for the report.
+
 ## v0.11.0
 
 **Restart the game fully after updating** (not just /reload): this version adds a new file.

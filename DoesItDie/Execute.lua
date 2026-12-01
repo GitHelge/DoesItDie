@@ -496,15 +496,25 @@ local function plateIconFor(host, healthBar, pooled, matchStrata)
         p.window:SetFrameLevel(level + PLATE_LEVEL_ABOVE)
         p.bar:SetFrameLevel(level + PLATE_LEVEL_ABOVE + 1)
     end
-    local size = db.execPlateSize
-    if p.size ~= size or p.texture ~= ability.icon then
-        p.size, p.texture = size, ability.icon
+    local size, position = db.execPlateSize, db.execPlatePosition
+    local x, y = db.execPlateOffsetX or 0, db.execPlateOffsetY or 0
+    local layout = size .. ":" .. tostring(position) .. ":" .. x .. ":" .. y
+    if p.size ~= layout or p.texture ~= ability.icon then
+        p.size, p.texture = layout, ability.icon
         p.window:SetSize(size, size)
         p.bar:SetSize(BAR_LENGTH, size)
         p.icon:SetSize(size, size)
         p.icon:SetTexture(ability.icon)
         p.window:ClearAllPoints()
-        p.window:SetPoint("LEFT", healthBar, "RIGHT", 4, 0)
+        -- Same choices as the nameplate kill icon (Nameplates tab); some nameplate addons (Plater) draw over the
+        -- right side, hence the position and offsets.
+        if position == "left" then
+            p.window:SetPoint("RIGHT", healthBar, "LEFT", -4 + x, y)
+        elseif position == "above" then
+            p.window:SetPoint("BOTTOM", healthBar, "TOP", x, 4 + y)
+        else
+            p.window:SetPoint("LEFT", healthBar, "RIGHT", 4 + x, y)
+        end
     end
     return p
 end
