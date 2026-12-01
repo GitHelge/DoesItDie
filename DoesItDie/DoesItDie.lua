@@ -192,6 +192,9 @@ local DEFAULTS = {
     -- a known replacement target frame (EllesmereUI's) if there is one, else Blizzard's.
     customHealthBar = "",
     customIconAnchor = "",
+    -- Which end the target marker fills from: auto follows the health bar's own reverse fill (EllesmereUI's
+    -- target frame can drain to the right; CurseForge request, 2026-12-01).
+    targetFillDirection = "auto",
     -- Focus frame (Focus.lua): the marker on it too, on a custom bar or the one found, in its own look (Focus tab)
     focusMode = "markerIcon",
     customFocusHealthBar = "",
