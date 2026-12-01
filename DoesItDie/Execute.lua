@@ -622,7 +622,7 @@ function ns.executeCommand()
     end
     local hit, how = estimate()
     ns.print(how or T("No estimate."))
-    if not db.execShow then ns.print(T("The execute icon is switched off (options, Kill icon tab).")) end
+    if not db.execShow then ns.print(T("The execute icon is switched off (options, Execute tab).")) end
     testUntil = GetTime() + 5
     ns.trace("EXEC test: " .. tostring(how))
 end

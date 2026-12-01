@@ -289,7 +289,7 @@ end""")(lua.globals().frames), True)
 check("untranslated text stays English", ns.locale.T("Simulate fight"), "Simulate fight")
 step("display loop with the window's preview", lambda: H.update(0.2))
 
-for tab in ("Kill icon", "Marker", "Effects", "Text", "Nameplates", "Focus", "Advanced"):
+for tab in ("Kill icon", "Execute", "Marker", "Effects", "Text", "Nameplates", "Focus", "Advanced"):
     step(f"open tab {tab}", lambda tab=tab: H.clickText(tab))
 
 # Tab pages scroll when their rows don't fit (the Nameplates and Focus tabs used to run into the footer buttons).
@@ -328,7 +328,7 @@ SCROLL_TEST = lua.eval("""function(frames, label, visible)
         tostring(bar.shown), tostring(scrolled > 0), tostring(sliderMoved),
         tostring(atEnd == math.max(0, content.height - visible)), tostring(offset == 0))
 end""")
-for tab, fits in (("Kill icon", True), ("Marker", True), ("Effects", True), ("Text", True), ("Nameplates", False),
+for tab, fits in (("Kill icon", True), ("Execute", True), ("Marker", True), ("Effects", True), ("Text", True), ("Nameplates", False),
                   ("Focus", False), ("Advanced", False)):
     H.clickText(tab)
     # Advanced has no slider; with Count crits and the target fill direction its rows no longer fit.

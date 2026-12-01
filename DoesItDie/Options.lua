@@ -13,12 +13,13 @@ local ADDON_NAME, ns = ...
 local T = ns.locale.T -- the window's text in the window language (Locale.lua)
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"
--- Wide enough for the seven tab names in a row. Tabs taller than the settings area scroll (addTab).
-local WINDOW_WIDTH, WINDOW_HEIGHT = 800, 548
+-- Wide enough for the eight English tab names in a row (longer translations wrap to a second row, layoutTabs).
+-- Tabs taller than the settings area scroll (addTab).
+local WINDOW_WIDTH, WINDOW_HEIGHT = 860, 548
 local HEADER_HEIGHT = 52 -- title bar: title, presets, close button
 local PREVIEW_WIDTH = 290
 local ROW_HEIGHT = 26
-local SETTINGS_LAYOUT = { label = 170, control = 200 }
+local SETTINGS_LAYOUT = { label = 200, control = 200 } -- labels wrap past the label width
 local PREVIEW_LAYOUT = { label = 92, control = 140 }
 local DISABLED_ALPHA = 0.35
 local SIMULATION_STEP = 0.5 -- seconds
@@ -790,7 +791,7 @@ local SCROLL_STEP = ROW_HEIGHT * 2
 -- anywhere on the page, sliders included (see sliderRow).
 local function addScrollPage(tab, area)
     local scroll = CreateFrame("ScrollFrame", nil, area)
-    scroll:SetPoint("TOPLEFT", area, "TOPLEFT", 8, -40)
+    scroll:SetPoint("TOPLEFT", area, "TOPLEFT", 8, -(window.tabsBottom or 40))
     scroll:SetPoint("BOTTOMRIGHT", area, "BOTTOMRIGHT", -8, 40)
     scroll:Hide()
     local content = CreateFrame("Frame", nil, scroll)
@@ -859,7 +860,7 @@ local function addTab(name)
     local button = CreateFrame("Button", nil, area)
     button.text = button:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     button.text:SetText(T(name))
-    -- Tight padding: seven tabs have to fit the settings area's width.
+    -- Tight padding: eight tabs have to fit the settings area's width (else they wrap, layoutTabs).
     button:SetSize(button.text:GetStringWidth() + 12, 26)
     button.text:SetPoint("CENTER")
     button.underline = button:CreateTexture(nil, "ARTWORK")
@@ -867,12 +868,6 @@ local function addTab(name)
     button.underline:SetHeight(2)
     button.underline:SetPoint("BOTTOMLEFT", 3, 0)
     button.underline:SetPoint("BOTTOMRIGHT", -3, 0)
-    local previous = tabs[#tabs]
-    if previous then
-        button:SetPoint("LEFT", previous.button, "RIGHT", 2, 0)
-    else
-        button:SetPoint("TOPLEFT", area, "TOPLEFT", 8, -8)
-    end
     button:SetScript("OnClick", function()
         if window.searchBox then window.searchBox:Clear() end -- a tab button leaves the search results
         selectTab(tab)
@@ -898,6 +893,29 @@ local function addTab(name)
 
     table.insert(tabs, tab)
     return tab
+end
+
+-- Places the tab buttons in rows across the settings area (one row in English; longer translations take two)
+-- and the tab pages below them. Run after every tab is added and before the search page is made.
+local TAB_ROW_HEIGHT = 26
+local function layoutTabs(divider)
+    local width = WINDOW_WIDTH - PREVIEW_WIDTH - 30 - 16
+    local x, row = 0, 0
+    for _, tab in ipairs(tabs) do
+        local w = tab.button:GetWidth() or 0
+        if x > 0 and x + w > width then x, row = 0, row + 1 end
+        tab.button:ClearAllPoints()
+        tab.button:SetPoint("TOPLEFT", window.settingsArea, "TOPLEFT", 8 + x, -8 - row * TAB_ROW_HEIGHT)
+        x = x + w + 2
+    end
+    local bottom = 8 + (row + 1) * TAB_ROW_HEIGHT
+    divider:ClearAllPoints()
+    divider:SetPoint("TOPLEFT", 8, -bottom)
+    divider:SetPoint("TOPRIGHT", -8, -bottom)
+    window.tabsBottom = bottom + 6
+    for _, tab in ipairs(tabs) do
+        tab.scroll:SetPoint("TOPLEFT", window.settingsArea, "TOPLEFT", 8, -window.tabsBottom)
+    end
 end
 
 local function resetTab(tab)
@@ -1086,25 +1104,27 @@ local function buildTabs()
         { tooltip = "Pixels right (+) or left (-) of the portrait's center (or the custom spot's, see Advanced)." })
     icon:slider("skullOffsetY", "Vertical offset", -150, 150, 1,
         { tooltip = "Pixels up (+) or down (-) from the portrait's center (or the custom spot's, see Advanced)." })
-    icon:gap()
+    -- The execute icon (Execute.lua) has its own tab: its rows used to follow the kill icon's, with long labels.
+    local execute = addTab("Execute")
     local function execOn(settings) return settings.execShow end
-    icon:checkbox("execShow", "Show when your execute or finisher will kill", { tooltip = "Shows your execute or finisher "
+    execute:checkbox("execShow", "Show execute icon", { tooltip = "Shows your execute or finisher "
         .. "(Execute, Hammer of Wrath, Shadow Word: Death, Shadowburn, Ferocious Bite or Eviscerate) above the "
         .. "portrait when its hit would kill the target. Finishers use your current combo points. The hit is estimated low (from the tooltip, then learned from the damage "
         .. "meter after each fight), so it may show a little late but shouldn't show too early." })
-    icon:slider("execSize", "Execute icon size", 16, 64, 2, { enabledIf = execOn })
-    icon:slider("execOffsetX", "Execute icon horizontal offset", -150, 150, 1, { enabledIf = execOn })
-    icon:slider("execOffsetY", "Execute icon vertical offset", -150, 150, 1, { enabledIf = execOn })
-    icon:checkbox("execPlates", "Execute icon on nameplates", { enabledIf = execOn, tooltip = "The same icon beside "
+    execute:slider("execSize", "Size", 16, 64, 2, { enabledIf = execOn })
+    execute:slider("execOffsetX", "Horizontal offset", -150, 150, 1, { enabledIf = execOn })
+    execute:slider("execOffsetY", "Vertical offset", -150, 150, 1, { enabledIf = execOn })
+    execute:gap()
+    execute:checkbox("execPlates", "Show on nameplates", { enabledIf = execOn, tooltip = "The same icon beside "
         .. "every enemy nameplate your execute would kill. Finishers only on your target's plate, since combo points "
         .. "are your target's." })
     local function execPlatesOn(s) return s.execShow and s.execPlates end
-    icon:slider("execPlateSize", "Nameplate execute icon size", 10, 40, 1, { enabledIf = execPlatesOn })
-    icon:choice("execPlatePosition", "Nameplate execute icon position", lists.nameplateIconPositions,
+    execute:slider("execPlateSize", "Nameplate icon size", 10, 40, 1, { enabledIf = execPlatesOn })
+    execute:choice("execPlatePosition", "Nameplate icon position", lists.nameplateIconPositions,
         { enabledIf = execPlatesOn })
-    icon:slider("execPlateOffsetX", "Nameplate execute icon horizontal offset", -60, 60, 1,
+    execute:slider("execPlateOffsetX", "Nameplate horizontal offset", -60, 60, 1,
         { enabledIf = execPlatesOn, tooltip = "Pixels right (+) or left (-) of the chosen position." })
-    icon:slider("execPlateOffsetY", "Nameplate execute icon vertical offset", -60, 60, 1,
+    execute:slider("execPlateOffsetY", "Nameplate vertical offset", -60, 60, 1,
         { enabledIf = execPlatesOn, tooltip = "Pixels up (+) or down (-) from the chosen position." })
 
     local marker = addTab("Marker")
@@ -1492,6 +1512,7 @@ local function createWindow()
     divider:SetPoint("TOPRIGHT", -8, -34)
 
     buildTabs()
+    layoutTabs(divider)
     local reset = pushButton(area, "Reset this tab", 120, function() resetTab(activeTab) end)
     reset:SetPoint("BOTTOMRIGHT", -10, 10)
     window.resetButton = reset
