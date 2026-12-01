@@ -106,6 +106,9 @@ local SPELLS = {
     [32] = { "Nature's Grasp", "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots (Rank 9). Lasts 45 sec." },
     [1062] = { "Entangling Roots", "Roots the target in place and causes 45 Nature damage over 15 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
     [30] = { "Entangling Roots", "Roots the target in place and causes 90 Nature damage over 18 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
+    [33] = { "Garrote", "Garrote the enemy, causing 240 damage over 18 sec, increased by your Attack Power. Must be stealthed and behind the target. Awards 1 combo points." },
+    [34] = { "Rupture", "Finishing move that causes damage over time, increased by your Attack Power. Lasts longer per combo point:\\n1 point : 40 damage over 8 secs\\n5 points: 160 damage over 16 secs" },
+    [35] = { "Hemorrhage", "An instant strike that deals 100% weapon damage (145% if a Dagger is equipped) and causes the target to take 15% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
@@ -122,12 +125,13 @@ end
 local api = {}
 function api.reset(waitMode, estimateDuringCast)
     for k in pairs(dotsByTarget) do dotsByTarget[k] = nil end
+    if ampsByTarget then for k in pairs(ampsByTarget) do ampsByTarget[k] = nil end end
     for k in pairs(db.ticks) do db.ticks[k] = nil end
     for k in pairs(db.immune) do db.immune[k] = nil end
     if takeCombatTally then takeCombatTally() end
     db.tickWeights, db.overThousandChecked = nil, nil
     db.waitFirstTick = waitMode or "off"
-    lastBuilder, lastDotCast, lastOutcome, armedTrap, comboCheck, builderAtSend = nil, nil, nil, nil, nil, nil
+    lastBuilder, lastDotCast, lastAmpCast, lastOutcome, armedTrap, comboCheck, builderAtSend = nil, nil, nil, nil, nil, nil, nil
     trapPreview = nil
     for k in pairs(sentTargets) do sentTargets[k] = nil end
     db.estimateDuringCast = estimateDuringCast ~= false
@@ -1235,6 +1239,60 @@ sim.reset(); sim.cast(32)
 check("Grasp naming a rank with no readable roots tooltip: not tracked, logged", "no Entangling Roots tooltip read for rank 9" in sim.log(), True)
 sim.reset(); sim.learn(1062, 12); sim.cast(31); sim.advance(2); melee_on_player()
 check("Grasp roots use the size learned from cast roots of that rank", sim.marker(), "60 dmg from 1 DoT(s)")
+
+# 5. Damage-amplifying debuffs (Rogue Hemorrhage: +15% to Garrote and Rupture for 15s).
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
+check("Garrote without Hemorrhage: 6 ticks x 40 = 240", sim.marker(), "240 dmg from 1 DoT(s)")
+sim.cast(35)  # 15s covers ticks at 3,6,9,12,15; tick 6 at 18s is unbuffed -> 5*40*1.15 + 40 = 270
+check("Hemorrhage applied right after Garrote: 5 ticks x 1.15 + 1 unbuffed = 270", sim.marker(), "270 dmg from 1 DoT(s)")
+check("  logged", "AMP Hemorrhage" in sim.log(), True)
+
+# Applied mid-Garrote after tick 1: covers all 5 remaining ticks (expires at 18.5s >= 18s).
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
+at(3.0); sim.hiddenHit(1)
+check("Garrote after tick 1 (no Hemo): 5 ticks x 40 = 200", sim.marker(), "200 dmg from 1 DoT(s)")
+at(3.5); sim.cast(35)  # 5*40*1.15 = 230
+check("Hemorrhage applied mid-Garrote: marker widens immediately to 230", sim.marker(), "230 dmg from 1 DoT(s)")
+
+# Dodged Hemorrhage is dropped; dodged recast keeps the earlier Hemorrhage.
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
+at(3.0); sim.hiddenHit(1)
+at(3.5); sim.cast(35); at(3.55); sim.avoid("DODGE", 1)
+check("Hemorrhage dodged: dropped, Garrote stays 200", sim.marker(), "200 dmg from 1 DoT(s)")
+at(4.0); sim.cast(35); at(4.05); sim.hiddenHit(1)  # Hemorrhage lands
+at(5.0); sim.cast(35); at(5.05); sim.avoid("PARRY", 1)  # recast parried
+check("Hemorrhage recast parried: keeps earlier Hemorrhage (230)", sim.marker(), "230 dmg from 1 DoT(s)")
+
+# Hemorrhage expires before the final tick: only ticks inside its window get +15%.
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(35)
+for t in (3.0, 6.0, 9.0, 12.0, 15.0):
+    at(t); sim.hiddenHit(1)
+at(15.5)  # Hemorrhage expired at 15.0; tick 6 at 18.0 is unbuffed
+check("After Hemorrhage expires: final Garrote tick is unbuffed (40)", sim.marker(), "40 dmg from 1 DoT(s)")
+
+# Rupture (5cp, 8 ticks of 20 every 2s = 160) + Hemorrhage at t=0 (15s covers ticks 1..7 at 2..14s; tick 8 at 16s unbuffed).
+sim.reset(); sim.playerClass("ROGUE"); sim.learn("34x5", 20); sim.comboAPI(5); sim.cast(34); sim.cast(35)
+check("Rupture 5cp + Hemorrhage: 7 ticks x 1.15 + 1 unbuffed = 181", sim.marker(), "181 dmg from 1 DoT(s)")
+
+# Per-mob isolation and class check.
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40)
+sim.target("A"); sim.cast(33); sim.cast(35)
+sim.target("B"); sim.cast(33)
+check("Hemorrhage on mob A does not buff Garrote on mob B", (sim.markerOn("A"), sim.markerOn("B")), ("270 dmg", "240 dmg"))
+
+# Mixed combat learning: 1 unbuffed tick (1.0) + 3 Hemorrhage ticks (3 * 1.15) = 4.45 factors; 178 / 4.45 = 40 baseline.
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.cast(33)
+at(3.0); sim.hiddenHit(1)  # unbuffed tick 1 (factor 1.0)
+at(3.5); sim.cast(35)      # Hemorrhage applied (expires 18.5)
+for t in (6.0, 9.0, 12.0):
+    at(t); sim.hiddenHit(1)  # 3 buffed ticks (factor 1.15 each)
+check("Meter: mixed unbuffed + Hemorrhage Garrote ticks learn unbuffed baseline (40)",
+      (sim.meter(33, 178), sim.learned(33)), (1, 40))
+
+# Readable ticks under Hemorrhage divide out the 1.15x so learned baseline stays unbuffed.
+sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(35)
+at(3.0); sim.hit(46, 1)
+check("Readable Garrote tick under Hemorrhage (46) learns unbuffed baseline (40)", sim.learned(33), 40)
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:
