@@ -4,6 +4,8 @@
 
 - **Druids: Entangling Roots leaves the marker when the root breaks.** The root and its damage are the same effect, so a break stops the rest of the ticks, but the marker kept counting them until the spell would have ended. It now clears when the next tick doesn't land, within about 3 seconds. A Roots tick still keeps it up.
 - **Move the execute icon on nameplates.** It always sat right of the health bar, where some nameplate addons (Plater) draw over it. The Kill icon tab now has a position (right, left or above the bar) and horizontal and vertical offsets for it. Thanks to tuwzz for the report.
+- **Count crits (off by default):** tick "Count crits" on the Advanced tab to have the estimate include your DoTs' usual crits, so it shows the damage they'll deal on average instead of with no crits at all. It learns how often each spell's ticks crit as you play. Off by default because then the kill icon can show for a target that survives when your ticks don't crit. Thanks to tadiaki14303 for the idea.
+- **Learned tick sizes no longer include crits.** Sizes learned from the damage meter after a fight counted that fight's crit ticks as normal ones, so a lucky fight could make the estimate run high. Crit ticks are now taken out first, as the addon always meant to.
 
 ## v0.11.0
 

@@ -129,7 +129,7 @@ function api.reset(waitMode, estimateDuringCast)
     for k in pairs(db.ticks) do db.ticks[k] = nil end
     for k in pairs(db.immune) do db.immune[k] = nil end
     if takeCombatTally then takeCombatTally() end
-    db.tickWeights, db.overThousandChecked = nil, nil
+    db.tickWeights, db.overThousandChecked, db.crits, db.countCrits = nil, nil, nil, nil
     db.waitFirstTick = waitMode or "off"
     lastBuilder, lastDotCast, lastAmpCast, lastOutcome, armedTrap, comboCheck, builderAtSend = nil, nil, nil, nil, nil, nil, nil
     trapPreview = nil
@@ -189,6 +189,14 @@ function api.hit(amount, school, flag, unit) return onUnitCombat(unit or "target
 function api.avoid(action, school, unit) onUnitCombat(unit or "target", action, "", 0, school or 1) end
 -- A hit whose amount the client hides (issue #26).
 function api.hiddenHit(school, unit) return onUnitCombat(unit or "target", "WOUND", "", SECRET, school or 1) end
+-- A hidden hit with its flag: "CRITICAL", "" or "secret" (an unreadable flag).
+function api.hiddenHitFlag(school, flag)
+    return onUnitCombat("target", "WOUND", flag == "secret" and SECRET or flag, SECRET, school or 1)
+end
+-- Count crits (the countCrits option), and this spell's crit record (db.crits).
+function api.countCrits(on) db.countCrits = on end
+function api.critsSeen(name, ticks, crits) db.crits = db.crits or {}; db.crits[name] = { ticks = ticks, crits = crits } end
+function api.critsOf(name) local c = db.crits and db.crits[name]; return c and (c.crits .. "/" .. c.ticks) end
 -- The damage meter after combat (local addition): pairs of spellID, total; "secret" for a hidden total.
 function api.meter(...)
     local args, spells = {...}, {}
@@ -974,6 +982,33 @@ for _ in range(2):
 hidden_ticks(2, 3, 32)
 check("Meter: readable and hidden ticks in one combat: the readable size stands",
       (sim.meter(16, 46), sim.learned(16)), (0, 11))
+
+# Crits (CurseForge request: an option to count them). The meter's total has crits in it; they're taken out so the
+# learned size is a normal tick's, and "Count crits" adds them back as the spell's crit rate.
+sim.reset(); sim.cast(16)
+for flag in ["", "CRITICAL", "", ""]:
+    sim.advance(3); sim.hiddenHitFlag(32, flag)
+check("Crits: SW:Pain 3 normal + 1 crit (1.5x), meter 54: learns 12, not 13.5", (sim.meter(16, 54), sim.learned(16)), (1, 12))
+check("  logged", "1 crit(s) out" in sim.log(), True)
+check("  the crit counted for the spell", sim.critsOf("Shadow Word: Pain"), "1/4")
+sim.reset(); sim.cast(16)
+for flag in ["", "", "", ""]:
+    sim.advance(3); sim.hiddenHitFlag(32, flag)
+check("Crits: no crits, meter 48: 12 as before", (sim.meter(16, 48), sim.learned(16)), (1, 12))
+sim.reset(); sim.critsSeen("Shadow Word: Pain", 40, 20); sim.cast(16)
+for _ in range(4):
+    sim.advance(3); sim.hiddenHitFlag(32, "secret")
+check("Crits: flags unreadable: the spell's usual rate (20 in 50 with the prior) is taken out, meter 57.6: 12",
+      (sim.meter(16, 57.6), sim.learned(16)), (1, 12))
+check("  unreadable flags aren't counted", sim.critsOf("Shadow Word: Pain"), "20/40")
+sim.reset(); sim.learn(16, 12); sim.critsSeen("Shadow Word: Pain", 90, 30); sim.cast(16)
+check("Count crits off (default): 4 x 12", sim.marker(), "48 dmg from 1 DoT(s)")
+sim.countCrits(True)
+check("Count crits on: 30 crits in 100 (with the prior), x1.15: 55", sim.marker(), "55 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(2, 13); sim.countCrits(True); sim.cast(2)
+check("Count crits on, Rake, nothing seen and no crit chance readable: as before", sim.marker(), "39 dmg from 1 DoT(s)")
+sim.reset(); sim.learn(2, 13); sim.critsSeen("Rake", 10, 5); sim.countCrits(True); sim.cast(2)
+check("Count crits on, Rake (physical, 2x): 5 crits in 20, x1.25: 49", sim.marker(), "49 dmg from 1 DoT(s)")
 
 # Lacerate stacks (in-game log 2026-11-13): a new stack keeps the running tick rhythm and refreshes the duration.
 # Each recast used to restart the tick schedule, so no tick matched and Lacerate was dropped as "never ticked".

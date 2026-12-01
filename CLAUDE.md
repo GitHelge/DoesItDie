@@ -187,6 +187,14 @@ Consequences for the design:
    updates immediately when Hemorrhage is applied or refreshed, only ticks landing before Hemorrhage expires get the
    bonus, and both readable ticks and `learnFromMeter` divide the multiplier out so `db.ticks` stays an unbuffed
    baseline. Verified in-game (2026-11-30, Subtlety Rogue): Garrote and Rupture markers widen when Hemorrhage is applied.
+   **Crits** are left out of the estimate by default (no kill called early): readable crit ticks never feed sizes,
+   and `learnFromMeter` takes the combat's crit ticks out of the meter total (each counts as its multiplier's worth
+   of normal ticks: spells 1.5x, Physical 2x, unverified for DoT ticks on Forever; ticks whose flag was unreadable
+   at the spell's usual rate). Hidden hits keep their `CRITICAL` flag (readable for HoTs, DoesItLive's probe). The
+   Advanced tab's "Count crits" (`countCrits`, off; CurseForge request) multiplies each DoT's remaining damage by
+   1 + crit rate x (multiplier - 1): the rate seen per spell name (`db.crits`: ticks, crits; halved past 200),
+   pulled toward the character sheet's crit chance (read out of combat, kept for combat) for its first 10 ticks
+   (`CRIT` in `DoesItDie.lua`). `/did reset` clears `db.crits`. Unverified in-game.
 5. **Mob keys:** DoTs are kept per mob by GUID. In instances creature GUIDs are reportedly secret (PR #8), so a
    mob with a nameplate is keyed `plate:nameplateN` instead (`plateTokenFor`: the token stays the mob's while its
    plate is up; `NAME_PLATE_UNIT_ADDED/REMOVED` drop that key's DoTs before the token goes to another mob). With
