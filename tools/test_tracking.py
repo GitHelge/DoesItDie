@@ -109,6 +109,17 @@ local SPELLS = {
     [33] = { "Garrote", "Garrote the enemy, causing 240 damage over 18 sec, increased by your Attack Power. Must be stealthed and behind the target. Awards 1 combo points." },
     [34] = { "Rupture", "Finishing move that causes damage over time, increased by your Attack Power. Lasts longer per combo point:\\n1 point : 40 damage over 8 secs\\n5 points: 160 damage over 16 secs" },
     [35] = { "Hemorrhage", "An instant strike that deals 100% weapon damage (145% if a Dagger is equipped) and causes the target to take 15% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
+    -- Forever's Curse of the Elements (rank 3) and a Curse that replaces it.
+    [36] = { "Curse of the Elements", "Curses the target for 5 min, reducing Magic resistances by 60 and increasing Magic damage taken by 8%. Only one Curse per Warlock can be active on any one target." },
+    -- Its rank 1 (4%, worded "increases") and rank 4 (10%), as foreverchanges.pro/spellbook/warlock lists them.
+    [38] = { "Curse of the Elements", "Curses the target for 5 min, reducing Magic resistances by 30 and increases Magic damage taken by 4%. Only one Curse per Warlock can be active on any one target." },
+    [39] = { "Curse of the Elements", "Curses the target for 5 min, reducing Magic resistances by 75 and increasing Magic damage taken by 10%. Only one Curse per Warlock can be active on any one target." },
+    -- Rank 2 by Forever's ID, with a tooltip the English patterns can't read (as on a client in another language).
+    [1311676] = { "Curse of the Elements", "Verflucht das Ziel 5 Min. lang und erhöht den erlittenen Magieschaden um 6%." },
+    [40] = { "Curse of Recklessness", "Curses the target with recklessness, reducing the target's armor by 505 for 2 min. Cursed enemies will not flee and will ignore Fear and Horror effects. Only one Curse per Warlock can be active on any one target." },
+    [41] = { "Curse of Tongues", "Forces the target to speak in Demonic, increasing the casting time of all spells by 60%. Only one Curse per Warlock can be active on any one target. Lasts 30 sec." },
+    [42] = { "Curse of Exhaustion", "Reduces the target's movement speed by 30% for 12 sec. Only one Curse per Warlock can be active on any one target." },
+    [37] = { "Curse of Weakness", "Physical damage caused by the target is reduced by 37 for 2 min. Only one Curse per Warlock can be active on any one target." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
@@ -1328,6 +1339,87 @@ check("Meter: mixed unbuffed + Hemorrhage Garrote ticks learn unbuffed baseline 
 sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(35)
 at(3.0); sim.hit(46, 1)
 check("Readable Garrote tick under Hemorrhage (46) learns unbuffed baseline (40)", sim.learned(33), 40)
+
+# 6. Curse of the Elements (Forever: +8% Magic damage taken for 5 min) amplifies every non-Physical DoT.
+# Corruption: 4 ticks of 25 every 3s = 100; Immolate: 5 ticks of 20 = 100.
+sim.reset(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.learn(8, 20); sim.cast(1)
+check("Corruption without Curse of the Elements: 100", sim.marker(), "100 dmg from 1 DoT(s)")
+sim.cast(36)
+check("Curse of the Elements: Corruption 4 ticks x 25 x 1.08 = 108", sim.marker(), "108 dmg from 1 DoT(s)")
+check("  logged with the 5 min read from the tooltip", "AMP Curse of the Elements (id 36): x1.08 for 300s" in sim.log(), True)
+sim.cast(8)
+check("  Fire too (Immolate 5 x 20 x 1.08 = 108): 216 in all", sim.marker(), "216 dmg from 2 DoT(s)")
+
+# The bonus comes from the cast rank's tooltip: rank 1 is 4%, rank 4 is 10%.
+sim.reset(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(38)
+check("Curse of the Elements rank 1: 4% (104)", sim.marker(), "104 dmg from 1 DoT(s)")
+sim.reset(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(39)
+check("Curse of the Elements rank 4: 10% (110)", sim.marker(), "110 dmg from 1 DoT(s)")
+
+sim.reset(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(1311676)
+check("Unread tooltip: the bonus comes from the rank's ID (rank 2: 6%, 106)", sim.marker(), "106 dmg from 1 DoT(s)")
+
+# Channels too: Drain Life (5 ticks of 50) on a cursed mob.
+sim.reset(); sim.playerClass("WARLOCK"); sim.learn(26, 50); sim.cast(36); sim.cast(26); sim.channelStart(26, 5.0)
+check("Drain Life on a cursed mob: 5 x 50 x 1.08 = 270", sim.marker(), "270 dmg from 1 DoT(s)")
+
+# A Physical DoT isn't amplified (Rend: 3 ticks of 15).
+sim.reset(); sim.playerClass("WARLOCK"); sim.learn(5, 15); sim.cast(5); sim.cast(36)
+check("Curse of the Elements leaves a Physical DoT alone (45)", sim.marker(), "45 dmg from 1 DoT(s)")
+
+# Another Curse replaces it (one Curse per warlock per target); a resisted one keeps it.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(36)
+at(1.0); sim.cast(37); at(1.05); sim.avoid("RESIST", 32)
+check("Curse of Weakness resisted: Curse of the Elements stays (108)", sim.marker(), "108 dmg from 1 DoT(s)")
+at(2.0); sim.cast(37)
+check("Curse of Weakness lands: Curse of the Elements is gone (100)", sim.marker(), "100 dmg from 1 DoT(s)")
+
+for curse, label in ((40, "Recklessness"), (41, "Tongues"), (42, "Exhaustion")):
+    sim.reset(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(36); sim.cast(curse)
+    check(f"Curse of {label} replaces Curse of the Elements too (100)", sim.marker(), "100 dmg from 1 DoT(s)")
+
+# The Curses are Shadow spells: a pet's or party member's dodged or parried swing around the cast, or an Imp's
+# resisted Firebolt, isn't their outcome.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1)
+at(0.5); sim.cast(36); at(0.6); sim.avoid("DODGE", 1)
+check("A swing dodged right after Curse of the Elements: kept (108)", sim.marker(), "108 dmg from 1 DoT(s)")
+at(2.0); sim.avoid("PARRY", 1); at(2.1); sim.cast(37); at(2.2); sim.avoid("DODGE", 1)
+check("Parry before and dodge after Curse of Weakness: it still replaces (100)", sim.marker(), "100 dmg from 1 DoT(s)")
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1)
+at(0.5); sim.cast(36); at(0.6); sim.avoid("RESIST", 4)
+check("An Imp's Firebolt resisted (Fire) right after the Curse: kept (108)", sim.marker(), "108 dmg from 1 DoT(s)")
+# A hit on the mob (a Corruption tick) doesn't say a Curse landed: its own RESIST after it still counts.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(36)
+at(0.5); sim.cast(37); at(0.55); sim.hiddenHit(32); at(0.6); sim.avoid("RESIST", 32)
+check("A hit, then Curse of Weakness's own RESIST: Curse of the Elements stays (108)", sim.marker(), "108 dmg from 1 DoT(s)")
+
+# A resisted Curse of the Elements is dropped.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1)
+at(0.5); sim.cast(36); at(0.55); sim.avoid("RESIST", 32)
+check("Curse of the Elements resisted: dropped (100)", sim.marker(), "100 dmg from 1 DoT(s)")
+
+# Only the warlock's own Curse of the Elements counts (class check), and only on that mob.
+sim.reset(); sim.playerClass("MAGE"); sim.learn(1, 25); sim.cast(1); sim.cast(36)
+check("Not a warlock: no bonus (100)", sim.marker(), "100 dmg from 1 DoT(s)")
+sim.reset(); sim.playerClass("WARLOCK"); sim.learn(1, 25)
+sim.target("A"); sim.cast(1); sim.cast(36)
+sim.target("B"); sim.cast(1)
+check("Curse of the Elements on mob A does not buff Corruption on mob B", (sim.markerOn("A"), sim.markerOn("B")), ("108 dmg", "100 dmg"))
+
+# The meter learns the uncursed baseline: 4 cursed ticks of 27 = 108 -> 25.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.cast(1); sim.cast(36)
+for t in (3.0, 6.0, 9.0, 12.0):
+    at(t); sim.hiddenHit(32)
+check("Meter: cursed Corruption ticks learn the uncursed baseline (25)", (sim.meter(1, 108), sim.learned(1)), (1, 25))
+
+# The upfront hit is cursed too: Immolate (11 upfront + 20 over 5 ticks) under the Curse, meter 40 = 37 x 1.08.
+sim.reset(); sim.playerClass("WARLOCK"); sim.cast(36); sim.cast(8); hidden_ticks(5, 3, 4)
+check("Meter: cursed Immolate, upfront hit included, learns the uncursed tick (4.8)", (sim.meter(8, 40), sim.learned(8)), (1, 4.8))
+
+# A readable tick under the Curse divides the bonus out: 27 / 1.08 = 25.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(36)
+at(3.0); sim.hit(27, 32)
+check("Readable Corruption tick under the Curse (27) learns the uncursed size (25)", sim.learned(1), 25)
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:

@@ -90,6 +90,10 @@ L.SPELL_IDS = {
     ["Lacerate"] = 1328617, -- Forever's own ID (STACKING_DOTS; not in Classic Era)
     ["Scorpid Poison"] = 24583, -- pet ability (STACKING_DOTS); rank varies with the pet
     ["Entangling Roots"] = 339, -- rank 1 (BREAKABLE_ROOTS); all ranks share the name
+    -- Warlock Curses (DAMAGE_AMPLIFIERS: Curse of the Elements, and the Curses that replace it on a mob)
+    ["Curse of the Elements"] = 1311677, -- Forever's own ID (what the client reported for the cast in game)
+    ["Curse of Weakness"] = 702, ["Curse of Recklessness"] = 704, ["Curse of Tongues"] = 1714,
+    ["Curse of Exhaustion"] = 18223,
 }
 
 -- Gives `alias` the entry `englishName` has, in every table that has one and doesn't know `alias` yet.

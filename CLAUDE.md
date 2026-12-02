@@ -187,6 +187,27 @@ Consequences for the design:
    updates immediately when Hemorrhage is applied or refreshed, only ticks landing before Hemorrhage expires get the
    bonus, and both readable ticks and `learnFromMeter` divide the multiplier out so `db.ticks` stays an unbuffed
    baseline. Verified in-game (2026-11-30, Subtlety Rogue): Garrote and Rupture markers widen when Hemorrhage is applied.
+   Warlock **Curse of the Elements** is one too: on Forever it raises all Magic damage taken ("increasing Magic damage
+   taken by 8%" for 5 min at rank 3; Classic's only raised Fire and Frost, and Forever has no Curse of Shadows), so it
+   covers every non-Physical DoT (`magic`, by the DoT's school) instead of a name list. Amplifiers sharing a `slot`
+   replace each other on a mob: the other Curses (Weakness, Recklessness, Tongues, Exhaustion) sit in the "Curse" slot
+   with no bonus, so casting one ends Curse of the Elements there ("Only one Curse per Warlock") and a resisted one
+   keeps it. `parseAmplifier` also reads "damage taken by N%" and "for N min". Verified in-game (2026-12-02, warlock
+   43, English client): the cast reads as `AMP Curse of the Elements (id 1311677): x1.08 for 300s`, the estimate grows
+   8% when it lands (Corruption 564 -> 609, Bane of Agony 910 -> 982) and drops back when Curse of Weakness replaces it
+   (1093 -> 1012), and the meter learns the uncursed size (458 over 5 Corruption ticks, 4 cursed: 86.1 per tick). The
+   bonus is read from the cast rank's tooltip: Forever's ranks are 4% (level 20), 6% (30), 8% (40) and 10% (50), per
+   foreverchanges.pro (its rank 3 ID, 1311677, is the one seen in game). When the tooltip isn't read (other languages),
+   `bonusByID` gives the bonus by the cast's rank ID, and an ID not in it gets the lowest rank's 4% (errs low). The
+   other Curses keep their Classic IDs on Forever (Curse of Weakness rank 4, 7646, seen in game), so their names reach
+   other languages through `L.SPELL_IDS`. The Curses are Shadow spells (`school = 32`, `ampOwnsAvoid`): a DODGE, PARRY
+   or DEFLECT on the mob (a pet's or party member's swing) or an avoid in another known school (an Imp's resisted
+   Firebolt) around the cast isn't their outcome, and since they deal no damage a hit on the mob doesn't mark them
+   landed, so their own RESIST still counts. An upfront hit is amplified too: each cast keeps `dot.directFactor`
+   (the amplifiers on the mob when it landed) and `learnFromMeter` scales the description's upfront part by it
+   (Immolate under the Curse). Not verified in game: the other ranks, and that a resisted Curse reports a RESIST
+   through `UNIT_COMBAT`. Not covered: another warlock's Curse, party members' shared DoTs (their own estimate) and
+   Shadowburn's execute estimate (kept low on purpose).
    **Crits** are left out of the estimate by default (no kill called early): readable crit ticks never feed sizes,
    and `learnFromMeter` takes the combat's crit ticks out of the meter total (each counts as its multiplier's worth
    of normal ticks: spells 1.5x, Physical 2x, unverified for DoT ticks on Forever; ticks whose flag was unreadable
@@ -268,7 +289,8 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
 ## Status
 
 Verified in-game: Hunter (Serpent Sting, early version), low-level Warlock (Immolate, Corruption), Druid
-(Rip with counted combo points, Moonfire, misses, Entangling Roots clearing after the root breaks, 2026-11-29).
+(Rip with counted combo points, Moonfire, misses, Entangling Roots clearing after the root breaks, 2026-11-29),
+Warlock 43 (Curse of the Elements widening Corruption and Bane of Agony, Curse of Weakness ending it, 2026-12-02).
 Every Forever damage tooltip for all classes goes through
 `test_spellbook.py`: 27 are tracked as DoTs (Drain Soul, Mind Flay and Arcane Missiles among them, as channels; Drain
 Life too, though its "Transfers ... health" tooltip isn't in that list), plus Immolation Trap (unverified in-game: tick
