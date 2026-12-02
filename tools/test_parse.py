@@ -107,6 +107,10 @@ THOUSANDS = [
      "1855 dmg, school 1, 12s, every 2s -> 6 ticks of 309.2"),
     ("Corruption", "Corrupts the target, causing 1,234,567 Shadow damage over 18 sec.", None,
      "1234567 dmg, school 32, 18s, every 3s -> 6 ticks of 205761.2"),
+    # Wrack (Forever, since a hotfix): the duration before the rate, and no "Lasts".
+    ("Wrack", "Tears the target apart from within for 6 sec, inflicting 60 Shadow damage every 1 sec. While channeling, "
+     "your Siphon Life, Corruption, and Bane of Agony effects on the target deal their periodic damage 100% faster.", None,
+     "360 dmg, school 32, 6s, every 1s -> 6 ticks of 60.0"),
     # Not separators: a decimal duration and a list of small numbers stay as they were.
     ("Corruption", "Corrupts the target, causing 40 Shadow damage over 12 sec.", None,
      "40 dmg, school 32, 12s, every 3s -> 4 ticks of 10.0"),

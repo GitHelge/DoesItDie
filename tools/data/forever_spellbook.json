@@ -2818,7 +2818,7 @@
   "name": "Wrack",
   "rank": "",
   "kind": "talent",
-  "tooltip": "Tears the target apart from within, dealing 36 Shadow damage every 1 sec and increasing the damage they take from your other Shadow damage over time effects by 10%. Lasts 6 sec."
+  "tooltip": "Tears the target apart from within for 6 sec, inflicting 60 Shadow damage every 1 sec. While channeling, your Siphon Life, Corruption, and Bane of Agony effects on the target deal their periodic damage 100% faster."
  },
  {
   "class": "warlock",
