@@ -1,14 +1,14 @@
 -- DoesItDie
 -- Tracks your DoTs on the target and shows the damage they still have to deal as a marker on its health
--- bar (if the health ends inside the marker, the DoTs will kill it), plus a skull on the portrait when
--- they're lethal. Look and animation are configurable in the options panel (/did).
+-- bar (if the health ends inside the marker, the DoTs will kill it), plus a kill icon on the portrait (skull, X,
+-- checkmark or sunglasses) when they're lethal. Look and animation are configurable in the options panel (/did).
 --
 -- In WoW: Forever, target health, player stats and auras are secret in combat, so addon code can
 -- never compare "health vs DoT damage" itself. What stays readable:
 --   * our own casts (UNIT_SPELLCAST_SUCCEEDED) and spell descriptions -> which DoT, base damage, duration
 --   * UNIT_COMBAT damage amounts on units -> actual tick sizes (already include resists/reductions)
 -- StatusBars accept secret values, so the "damage >= health" comparison is done by the widget, not
--- by Lua: see the skull notes in the Display section.
+-- by Lua: see the skull notes in Display.lua.
 
 local ADDON_NAME, ns = ... -- ns is shared with Options.lua
 
@@ -30,7 +30,7 @@ local IMMUNE_DROPS = 2
 local PROJECTILE_TRAVEL = 1.5
 local PROJECTILE_DOTS = {
     ["Serpent Sting"] = true, ["Fireball"] = true, ["Pyroblast"] = true, ["Frostfire Bolt"] = true,
-    ["Arcane Missiles"] = true, -- a channel: each missile lands a little after its tick (see channel.begin)
+    ["Arcane Missiles"] = true, -- a channel: each missile lands a little after its tick (see anchorTick, distanceToExpectedTick)
 }
 -- Once a DoT's tick size is known, same-school hits further off than this are someone else's (the Imp's
 -- Firebolt next to Immolate, white hits next to Rip). Ticks within one cast barely vary (15,15,15,16);
@@ -40,7 +40,8 @@ local TICK_AMOUNT_TOLERANCE = 0.25
 local FIRST_TICK_AMOUNT_TOLERANCE = 0.3
 -- A crit tick is 1.5-2x a normal one; anything else flagged as a crit (white-hit crits) isn't this DoT.
 local CRIT_MIN_RATIO, CRIT_MAX_RATIO = 1.3, 2.3
-local DB_VERSION = 5                -- bump to discard learned data from older, buggier versions
+local DB_VERSION = 5                -- bump to discard learned tick sizes and intervals (db.ticks, db.intervals)
+                                    -- from older, buggier versions; db.immune and db.crits are kept
 
 -- Tick intervals that differ from the 3s default and aren't stated in the description.
 local KNOWN_TICK_INTERVALS = {
@@ -65,7 +66,7 @@ do
     TICK_SHAPES["Curse of Agony"] = agony
 end
 
--- Descriptions that don't name their school (Siphon Life's, and in Chinese also Corruption's, Fireball's and
+-- Descriptions that don't name their school (Siphon Life's and Drain Life's, and in Chinese also Corruption's, Fireball's and
 -- Pyroblast's periodic part).
 local SCHOOL_BY_NAME = {
     ["Siphon Life"] = 32, ["Drain Life"] = 32, ["Corruption"] = 32, ["Fireball"] = 4, ["Pyroblast"] = 4,
@@ -560,7 +561,7 @@ end
 -- "Count crits" on (countCrits, player request), each DoT's remaining damage is its average with crits instead:
 -- times 1 + crit rate x (multiplier - 1). The rate is what was seen for that spell (db.crits[name]: ticks, crits,
 -- from UNIT_COMBAT's CRITICAL flag, which stays readable when amounts are hidden), pulled toward the character
--- sheet's crit chance until CRIT_PRIOR_TICKS ticks are seen. Multipliers as in Execute.lua (spells 1.5x, physical
+-- sheet's crit chance until CRIT.priorTicks ticks are seen. Multipliers as in Execute.lua (spells 1.5x, physical
 -- 2x); unverified for DoT ticks on Forever.
 local CRIT = { spellMultiplier = 1.5, physicalMultiplier = 2, priorTicks = 10, keepTicks = 200, sheet = {},
     sheetReadAt = {} }
@@ -727,7 +728,8 @@ local comboCheck  -- { cast, dot, replaced, action, school, at }
 local builderAtSend -- combo points read when a builder (Rake) was sent, or nil
 local lastOutcome    -- { key, avoided, action, school, at, immune }: most recent outcome on a mob; a hit keeps
                      -- an IMMUNE just before it in .immune
-local armedTrap      -- { spellID, name, total, school, duration, interval, placedAt, expiresAt }: see TRAP_DOTS
+local armedTrap      -- { spellID, name, total, school, duration, interval, placedAt, expiresAt, noPreview }: see
+                     -- TRAP_DOTS; Nature's Grasp's also has grasp = true, charges, triggeredAt (see GRASP)
 -- The trap's DoT as shown from the aura event, one tick interval before its first damage tick (see
 -- startTrapPreview). Kept out of dotsByTarget, so ticks can't match it until the first one confirms it.
 local trapPreview    -- { key, dot }
@@ -885,7 +887,8 @@ local function onCastSent(spellID, castGUID, targetName)
     trace("COMBO at send: " .. readings .. ", counted=" .. countedPoints)
 end
 
--- The mob a cast went to: the target when it was sent, else (no send seen) the target now.
+-- The mob a cast went to: the key chosen when it was sent (sentTargetKey: the target, or the focus, soft enemy or
+-- mouseover the cast named; false when none could take it), else (no send seen) the target now.
 local function castTargetKey(castGUID)
     local sent = castGUID and not isSecret(castGUID) and sentTargets[castGUID]
     if not sent then return unitKey("target") end
@@ -1263,7 +1266,8 @@ function channel.cast(dot, spellID, now)
     end
 end
 
--- UNIT_SPELLCAST_CHANNEL_START (player). Returns true when a DoT's timing changed.
+-- UNIT_SPELLCAST_CHANNEL_START (player). Returns true when the start matched a recent cast's DoT (its timing may
+-- or may not have changed).
 function channel.onStart(spellID)
     if isSecret(spellID) then return end
     local startAt, endAt = channel.read()
@@ -1364,7 +1368,8 @@ function GRASP.firstTickDue(trap, now)
     return now >= trap.placedAt + trap.interval - TICK_MATCH_WINDOW
 end
 
--- Returns the target key the DoT was applied to, or nil if the cast wasn't a tracked DoT.
+-- Returns the target key the DoT was applied to and whether it waits for its first tick (isWaiting), or nil if the
+-- cast wasn't a tracked DoT.
 local function onPlayerCast(spellID, castGUID)
     local key = castTargetKey(castGUID)
     local ok, name, desc = pcall(spellNameAndDescription, spellID)
@@ -1499,7 +1504,8 @@ local function dropCastInProgress(reason)
     castInProgress = nil
 end
 
--- UNIT_SPELLCAST_START (player). Returns the target key when a DoT now shows for the cast.
+-- UNIT_SPELLCAST_START (player). Returns the target key when the cast now has an estimate (one that waits for its
+-- first tick stays hidden until then).
 local function onCastStart(castGUID, spellID)
     castInProgress = nil
     if not db.estimateDuringCast or isSecret(spellID) then return end
@@ -1699,8 +1705,8 @@ local function recordTick(dot, amount, isCrit, index, now)
     return anchorTick(dot, index, now), factor
 end
 
--- An armed trap's first tick: an unmatched hit of its school and size on any mob, at least one tick interval
--- after the trap was placed (the DoT ticks first one interval after it springs). Starts the DoT there, as tick
+-- An armed trap's first tick: an unmatched hit of its school and size on any mob, from one tick interval (less
+-- TICK_MATCH_WINDOW) after the trap was placed (the DoT ticks first one interval after it springs). Starts the DoT there, as tick
 -- 1. Without a learned size the description's share is only a rough guide (it may leave out attack power), so
 -- the range is wide (0.5-2.5x). If the trapped mob's first tick went unseen (not the target, focus or a visible
 -- nameplate), a later tick is taken for the first and the estimate runs high for that trap.
@@ -1733,7 +1739,7 @@ end
 -- The same first tick when Forever hides its amount, which is the normal case: a trap springs in combat, and in
 -- combat UNIT_COMBAT amounts are secret (issue #26). With no number there is nothing to check the size against, so
 -- school and timing alone decide, exactly as they do for a cast DoT's later ticks. The estimate keeps the
--- description's share (a trap isn't in the cast tally, so the damage meter can't teach it a real size). A different
+-- description's share until the fight ends (it goes in the tally below, so the damage meter can correct it). A different
 -- Fire hit on that mob in the window can spring it instead (another player's Immolate, a pet's Firebolt): that
 -- trap's estimate then starts on that mob.
 local function springTrapHidden(key, unit, school, now)
@@ -1800,7 +1806,7 @@ local function startTrapPreview()
     if trap.noPreview and trap.noPreview[key] then return end
     local dot = newDot(trap.spellID, trap.spellID, trap.name, trap.total, trap.school, trap.duration,
         trap.interval, now)
-    dot.name = trap.name -- newDot doesn't keep it; the display and the promotion below key on it
+    dot.name = trap.name -- newDot sets it too; the display and the promotion below key on it
     trapPreview = { key = key, dot = dot }
     trace(string.format("TRAP %s fired (target aura) %.1fs after placing: showing %d over %ss from now",
         trap.name, now - trap.placedAt, trap.total, trap.duration))
@@ -1862,8 +1868,8 @@ end
 -- readable. Without a size, a hit is matched on school and timing alone: one in a DoT's school, on its rhythm,
 -- in a slot not yet taken, is its tick. That keeps the DoT (a resisted one still gets no ticks and is dropped)
 -- and anchors its rhythm, but teaches no size: the estimate keeps the learned or description tick.
--- Physical bleeds can take a white hit landing in the window for a tick, so their hidden hits never move the
--- rhythm: they stay on the schedule from the cast (first ticks land within ~0.1s of it). Anchoring on white hits
+-- Physical bleeds can take a white hit landing in the window for a tick, so until a readable tick anchors them,
+-- their hidden hits don't move the rhythm: they stay on the schedule from the cast (first ticks land within ~0.1s of it). Anchoring on white hits
 -- let Rend's schedule drift a little earlier with each one, until the marker ran out a tick before Rend did
 -- (CurseForge comment, 2026-11-07).
 local function countHiddenTickOnSchedule(dot, index)
@@ -1962,7 +1968,7 @@ local function meterSkipReason(key, t, counted, totals, keysPerSpell)
     if counted.readable[key] then return "a readable tick already taught it" end
     if t.unclear then return "its upfront hit can't be told apart in this client's language" end
     if t.ampDoubt then return "a damage bonus let go early may still be on its mob" end
-    -- Ticks of a DoT cast before this combat (Feign Death, an evade) or by a trap: the casts that fed the meter
+    -- Ticks of a DoT cast before this combat (Feign Death, an evade) or by a trap sprung before it: the casts that fed the meter
     -- aren't in this tally, so nothing can say whether every tick was seen.
     if #t.dots == 0 then return "not cast this combat" end
     if counted.untracked[t.spellID] then return "a cast had no known target, so the meter has damage not counted here" end
@@ -2031,7 +2037,8 @@ ns.learnFromMeter = learnFromMeter
 local function onUnitCombat(unit, action, flag, amount, school)
     if isSecret(action) then return end
     -- A fully absorbed tick still landed (a shield ate it): it proves the DoT is on and keeps its rhythm, so ABSORB
-    -- matches like WOUND, but a 0 never feeds tick sizes. With two DoTs it could be, it's ignored.
+    -- matches like WOUND, but a 0 never feeds tick sizes. A readable one is ignored when two DoTs could take it; with
+    -- the amount hidden (in combat) it goes to the closest DoT on schedule, like any hidden hit (onHiddenAmountHit).
     local absorbed = action == "ABSORB"
     -- A melee attack striking you springs Nature's Grasp (a dodge or parry doesn't; a block or absorb still struck).
     if unit == "player" then
@@ -2260,7 +2267,8 @@ local function remainingDamage(dot)
 end
 
 -- Remaining damage per DoT on a mob (by unitKey), oldest application first. DoTs still waiting for their first
--- tick are left out. A DoT being cast on the mob replaces the one of the same name it would refresh.
+-- tick are left out. A DoT being cast on the mob replaces the one of the same name it would refresh. Also a trap's
+-- aura preview (provisional, like a cast) and party members' DoTs (remote).
 local function dotBreakdown(key)
     local dots = key and dotsByTarget[key]
     local cast = key and castInProgress and castInProgress.key == key and castInProgress or nil
@@ -2315,7 +2323,7 @@ end
 
 -- ns.db is set on ADDON_LOADED.
 ns.DEFAULTS = DEFAULTS
-ns.lists = { waitModes = WAIT_MODES } -- Display.lua adds the look lists
+ns.lists = { waitModes = WAIT_MODES } -- Display.lua and Nameplates.lua add the look lists
 -- What Display.lua needs from the tracking above.
 ns.tracking = { housekeep = housekeep, targetRemainingDamage = targetRemainingDamage, unitKey = unitKey }
 
@@ -2412,8 +2420,8 @@ local function onPetCast(spellID, ok, name, desc)
     if not stacking or type(desc) ~= "string" or isSecret(desc) then return end
     local total, school, duration, statedInterval = parseDot(desc, 1)
     if not total then return end
-    -- The pet's target names the mob; without a readable key (secret GUID and no plate) skip rather than put the
-    -- DoT on a different mob than the one poisoned.
+    -- The pet's target names the mob (the player's target when the pet has none); without a readable key (secret
+    -- GUID and no plate) skip rather than put the DoT on a different mob than the one poisoned.
     local key
     if UnitExists("pettarget") then key = unitKey("pettarget") else key = unitKey("target") end
     if not key then return end
@@ -2425,7 +2433,8 @@ local function onPetCast(spellID, ok, name, desc)
     if previous then stackOnto(dot, previous, stacking.cap) end
     dotsByTarget[key][name] = dot
     -- Pet casts don't go through the avoid path (avoidJustBefore/removeAvoidedDot): a dodged poison still adds a
-    -- stack, so the estimate errs high until two missed ticks drop it.
+    -- stack, so the estimate errs high. A first application that never ticks is dropped after two missed ticks, but
+    -- a stack on a poison that already ticked keeps its ticksSeen (stackOnto), so that one stays until it expires.
     tallyCast(dot, parseDirectPart(desc))
     dot.unsure = not db.ticks[spellID]
     if not previous or (previous.stacks or 1) < (dot.stacks or 1) then
@@ -2447,7 +2456,8 @@ frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_TARGET_CHANGED")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")    -- custom target frames (Frames.lua) exist by then
 frame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-frame:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")   -- combo points, before a finisher spends them
+frame:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")   -- every cast's target ([@focus], mouseover...) and
+                                                            -- combo points before a finisher spends them
 -- Estimate during casting: DoTs with a cast time show from the cast's start until it ends.
 frame:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")

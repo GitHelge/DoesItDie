@@ -1,6 +1,6 @@
 -- DoesItDie: French (frFR) spell descriptions and names. Registers itself with Locale.lua.
--- Ported from PR #11 (gou-gouze). The French patterns only see descriptions the English and German ones didn't
--- read, and can't match their text (they need "points de dégâts", "points de vie", "Coup de grâce").
+-- Ported from PR #11 (gou-gouze). The French patterns only see descriptions the English, German and Spanish ones
+-- didn't read (languages run in .toc order), and can't match their text (they need "points de dégâts", "points de vie", "Coup de grâce").
 --
 -- The wording is WoW: Forever's own French tooltips (Wowhead, data env Forever, locale fr), except the names
 -- marked S below (standard Classic French, confirm in-game). Not verified on a French client yet. How it differs

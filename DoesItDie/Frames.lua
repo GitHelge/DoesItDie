@@ -4,8 +4,8 @@
 --
 -- A setting holds a frame path: a global frame name, optionally followed by keys, e.g. "MyTargetFrame.Health".
 -- The options' "Pick" button fills one in from the frame under the mouse. The marker only needs the health
--- bar's rectangle (it's laid over it, filling left to right on the same max-health scale), so any bar that fills
--- left to right and whose frame is exactly the fill area works.
+-- bar's rectangle (it's laid over it, on the same max-health scale), so any bar that fills sideways and whose
+-- frame is exactly the fill area works (right to left: targetFillDirection, Display.lua's setFillDirection).
 
 local _, ns = ...
 local T = ns.locale.T -- the addon's text in the window language (Locale.lua)
@@ -28,6 +28,8 @@ local function plain(region, method, ...)
 end
 
 -- Frame path -> the frame (or texture), or nil if it doesn't exist (yet: some addons build frames late).
+-- Caveat: a missing middle part makes the next part a global lookup again, so "A.Missing.Health" returns a global
+-- named Health if there is one (issue #79).
 function ns.resolveFramePath(path)
     if type(path) ~= "string" then return nil end
     path = strtrim(path)
@@ -217,8 +219,8 @@ end
 ---------------------------------------------------------------------------
 
 -- Health bars usually don't take the mouse themselves (the unit button around them does), so the mouse focus
--- only says which frame the cursor is on. Pick searches that frame's whole top-level frame for what's under
--- the cursor and takes the smallest match: a StatusBar for "bar", any frame or texture for "anchor".
+-- only says which frame the cursor is on. Pick searches that frame's top-level frame (8 levels deep) for what's
+-- under the cursor and takes the smallest match: a StatusBar for "bar", any frame or texture for "anchor".
 
 local MIN_ANCHOR_SIZE = 12
 local picker -- { kind, onPick, candidate }

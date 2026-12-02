@@ -270,7 +270,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
   `…\_forever_\WTF\Account\<account>\SavedVariables\DoesItDie.lua`. Reading this after the user plays is
   the main debugging loop. `/did debug` echoes the log to chat.
 - **Slash commands:** `/did` (options window), `/did skull` (5-second kill icon test with geometry logged), `/did line`,
-  `/did debug`, `/did ticks` (learned tick sizes viewer), `/did reset` (forget learned tick sizes and execute hit ratios), `/did plates` (nameplate probe, logged), `/did exec`
+  `/did debug`, `/did ticks` (learned tick sizes viewer), `/did reset` (forget learned tick sizes and their weights, execute hit ratios, immune counts and crit rates), `/did plates` (nameplate probe, logged), `/did exec`
   (execute icon for 5 seconds, prints its estimate), `/did procs` (procs and poisons status; `test` draws one of your
   own DoTs that way).
 - **Tests:** `pip install lupa`, then run the twelve `tools/test_*.py` scripts (`.github/workflows/tests.yml` runs
@@ -286,13 +286,17 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     isn't `%s`, PR #15), but Python on Windows sets code page 1252, where byte 0xB9 is a digit and 0xA0 a space:
     the tests set the "C" locale before starting Lua so they behave like the game. Patterns over multibyte text
     (Korean, Chinese) spell digits `[0-9]`.
-  - Bump `DB_VERSION` when learned tick data from older versions would be wrong.
+  - Bump `DB_VERSION` when learned tick data from older versions would be wrong. It only clears `db.ticks` and
+    `db.intervals`.
+  - When a change alters what a function returns, which fields a table holds or where something lives, update the
+    comments that describe it (and this file, `API.md`) in the same change: comments that no longer match the code
+    mislead the next reader, human or AI (issue #79).
   - Sizes learned while tooltips over 999 were misread (up to v0.9.4) are forgotten once per spell, at its first cast
     whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
     `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
     were read right.
-  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 107 and
-    `Display.lua` 104; features with many top-level locals still belong in a new file (added to the .toc) sharing
+  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 163 and
+    `Display.lua` 117 (2026-12-02; measure by appending `local` lines until `loadstring` in Lua 5.1 fails); features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
     (`lupa.lua51`), so going over fails it.
 
