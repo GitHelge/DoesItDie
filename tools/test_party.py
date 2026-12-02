@@ -75,6 +75,9 @@ C_ChatInfo = {
         return sendResult
     end,
 }
+guids = {}   -- unit -> GUID as this client reads it
+function UnitGUID(u) return guids[u] end
+function UnitCanAttack(a, b) return true end
 C_Spell = { GetSpellName = function(id) return ({ [6222] = "Corruption", [980] = "Curse of Agony" })[id] end }
 
 -- What DoesItDie's tracking reports for this client's own DoTs: key -> list (see ns.tracking.ownDots).
@@ -126,6 +129,11 @@ def new():
 
 
 def sent_list(G):
+    """What went out, without T messages (my target), which have tests of their own."""
+    return [m for m in G.msgs().values() if not m.startswith("T;")]
+
+
+def all_sent(G):
     return list(G.msgs().values())
 
 
@@ -407,6 +415,139 @@ G.fire("GROUP_ROSTER_UPDATE")
 set_own(lua, G, {GUID: [dot(lua, 594, 32, 180, G.now + 2, G.now + 33, 3)]})
 G.update(2)
 check("not in a group: nothing sent", sent_list(G), [])
+
+# ---------------------------------------------------------------------------
+print("== my target (T messages) ==")
+lua, G, party = new()
+check("decode a target", (party.decode(f"T;1;{GUID}")[0], party.decode(f"T;1;{GUID}")[1].guid), ("T", GUID))
+check("decode no target", (party.decode("T;1;")[0], party.decode("T;1;")[1].guid), ("T", None))
+check("decode rejects a non-GUID target", party.decode("T;1;plate:nameplate2")[0], None)
+G.guids.target = GUID
+G.update(1)
+check("no T before a party member with the option answered", [m for m in all_sent(G) if m.startswith("T")], [])
+receive(G, "H;1;a")
+G.clearSent()
+G.update(0.25)
+check("then my target goes out", all_sent(G), [f"T;1;{GUID}"])
+G.clearSent()
+G.update(5)
+check("  ...once while it stays the same", all_sent(G), [])
+G.guids.target = GUID2
+set_own(lua, G, {GUID2: [dot(lua, 594, 32, 180, G.now + 1, G.now + 13, 3)]})
+G.update(0.25)
+out = all_sent(G)
+check("a new target goes out before the DoT messages", out[:1], [f"T;1;{GUID2}"])
+check("  ...and the DoTs follow", any(m.startswith(f"M;1;{GUID2};594:") for m in out), True)
+G.clearSent()
+G.guids.target = None
+G.update(0.25)
+check("no target: an empty T", [m for m in all_sent(G) if m.startswith("T")], ["T;1;"])
+G.guids.target = GUID
+G.clearSent()
+receive(G, "H;1;q", sender="Mage-Realm")  # Mage isn't in the group: ignored
+G.members.party2 = "Druid"
+G.update(0.25)
+G.clearSent()
+receive(G, "H;1;q", sender="Druid-Realm")
+G.update(0.25)
+check("a newcomer hears my target", [m for m in all_sent(G) if m.startswith("T")], [f"T;1;{GUID}"])
+
+# Their GUID for a mob isn't mine (CurseForge, jordo0: a different mob ID per party member).
+THEIRS = "Creature-0-5555-0-16-260157-00AA00BB11"   # same NPC (260157) as GUID, other server part and spawn
+OTHER_NPC = "Creature-0-5555-0-16-999999-00AA00BB11"
+
+
+def alias_setup():
+    lua, G, party = new()
+    G.update(0.3)
+    receive(G, "H;1;a")
+    G.guids.target = GUID
+    G.guids.party1target = GUID  # Warlock targets my target, which they call THEIRS
+    return lua, G, party
+
+
+lua, G, party = alias_setup()
+receive(G, f"T;1;{THEIRS}")
+receive(G, f"M;1;{THEIRS};6222:32:240:1:4:3")
+check("their GUID differs: nothing on my target at first", entries(G, GUID), [])
+G.update(2)
+got = entries(G, GUID)
+check("once their target settles, their DoTs count on my mob", [(e["spellID"], e["sender"]) for e in got],
+      [(6222, "Warlock")])
+check("  ...logged as an alias", any("PARTY alias" in m for m in G.traceLog.values()), True)
+status = "\n".join(party.statusLines().values())
+check("  /did party says how it matched", "matched by their target" in status, True)
+receive(G, f"M;1;{THEIRS};")
+check("their DoTs end: gone from my mob", entries(G, GUID), [])
+receive(G, f"M;1;{THEIRS};6222:32:240:1:4:3")
+check("a recast on the same target (no new T) still counts", len(entries(G, GUID)), 1)
+G.members.party1 = None
+G.fire("GROUP_ROSTER_UPDATE")
+G.members.party1 = "Warlock"
+receive(G, f"M;1;{THEIRS};6222:32:240:1:4:3")
+check("leaving the group forgets the alias", entries(G, GUID), [])
+
+lua, G, party = alias_setup()
+receive(G, f"T;1;{THEIRS}")
+receive(G, f"M;1;{THEIRS};6222:32:240:1:4:3")
+G.update(0.5)
+receive(G, f"T;1;{GUID2}")   # they tabbed on before the first settled
+G.update(1.2)
+check("a newer T replaces one that hasn't settled", entries(G, GUID), [])
+
+lua, G, party = alias_setup()
+receive(G, f"T;1;{THEIRS}")
+receive(G, f"M;1;{THEIRS};6222:32:240:1:4:3")
+G.update(1.0)
+G.fire("UNIT_TARGET", "party1")  # their target changed while it settled
+G.update(0.6)
+check("no alias while their target is changing", entries(G, GUID), [])
+
+lua, G, party = alias_setup()
+G.guids.nameplate3 = THEIRS  # I can see a mob with their GUID: our IDs match, they target another one
+receive(G, f"T;1;{THEIRS}")
+receive(G, f"M;1;{THEIRS};6222:32:240:1:4:3")
+G.update(2)
+check("no alias when a mob I see has their GUID", entries(G, GUID), [])
+check("  ...their DoTs stay on that mob", len(entries(G, THEIRS)), 1)
+
+lua, G, party = alias_setup()
+receive(G, f"T;1;{OTHER_NPC}")
+receive(G, f"M;1;{OTHER_NPC};6222:32:240:1:4:3")
+G.update(2)
+check("no alias between different kinds of creature", entries(G, GUID), [])
+
+lua, G, party = alias_setup()
+receive(G, f"T;1;{GUID}")
+receive(G, f"M;1;{GUID};6222:32:240:1:4:3")
+G.update(2)
+check("matching GUIDs: counted directly, no alias",
+      (len(entries(G, GUID)), any("PARTY alias" in m for m in G.traceLog.values())), (1, False))
+status = "\n".join(party.statusLines().values())
+check("  /did party: same mob ID", "same mob ID" in status, True)
+
+# ---------------------------------------------------------------------------
+print("== /did party ==")
+lua, G, party = new()
+G.ns.db.partyDots = False
+check("option off", "Party DoTs: off" in "\n".join(party.statusLines().values()), True)
+G.ns.db.partyDots = True
+G.update(0.3)
+status = "\n".join(party.statusLines().values())
+check("nobody answered yet", "no party member with DoesItDie" in status, True)
+G.inInstance = True
+check("in an instance", "in an instance" in "\n".join(party.statusLines().values()), True)
+G.inInstance = False
+receive(G, "H;1;a")
+G.guids.target = GUID
+G.guids.party1target = GUID
+receive(G, f"M;1;{OTHER_NPC};6222:32:240:1:4:3")
+status = "\n".join(party.statusLines().values())
+check("sending, and who's heard from", ("Sending: yes" in status, "Heard from: Warlock" in status), (True, True))
+check("their DoTs elsewhere: their mob IDs and target listed",
+      (OTHER_NPC in status, "none on your target" in status, f"Their target as you see it: {GUID}" in status),
+      (True, True, True))
+party.status()
 
 print()
 if failures:

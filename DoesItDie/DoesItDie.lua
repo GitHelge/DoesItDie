@@ -2683,6 +2683,8 @@ SlashCmdList.DOESITDIE = function(msg)
         ns.resetLearnedTicks()
     elseif cmd == "ticks" then
         ns.toggleTickViewer()
+    elseif cmd == "party" then
+        if ns.party then ns.party.status() end
     else
         for _, line in ipairs({
             "The kill icon on the target's portrait means your DoTs will kill it.",
@@ -2694,6 +2696,7 @@ SlashCmdList.DOESITDIE = function(msg)
             "/did debug - toggle echoing the trace log (casts, ticks, estimates) to chat",
             "/did ticks - show learned tick sizes",
             "/did reset - forget learned tick sizes",
+            "/did party - party DoTs: who's sharing and whether their DoTs match your target (logged)",
             "/did procs - procs and poisons: what's drawn (/did procs test draws one of your own DoTs that way)",
         }) do print(T(line)) end
     end
