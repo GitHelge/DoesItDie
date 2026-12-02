@@ -243,6 +243,17 @@ Consequences for the design:
    plate key while tab-dotting Moonfire and Rip, every tick matched its own mob. A plate removed mid-DoT is untested
    in-game. `/did plates` logs each plate's `key=`.
 6. **Display** (every 0.1s): the remaining damage of all DoTs on the target goes to the marker and the skull.
+   **Idle sleep** (issue #78, knockatnight's measurements: a third of all addon time with nothing drawn): the update
+   loops of `DoesItDie.lua`, `Nameplates.lua`, `Focus.lua` and `Execute.lua` register with `ns.addDriver`. After
+   2 s with nothing to show (`idle.somethingToShow`: no combat, target, focus, DoTs, unexpired amplifier, cast,
+   channel, trap, combo check, party DoTs or options preview; stale pending state doesn't count), their frames are
+   hidden, which stops `OnUpdate` (`IDLE asleep` in the log); events still arrive. Any event of the main or pet frame
+   that leaves something to show (`PLAYER_FOCUS_CHANGED` and `PLAYER_REGEN_DISABLED` registered for it), the options
+   preview, a party `M` message with DoTs and every `/did` command (6 s) call `ns.wake` (`IDLE awake`). While asleep,
+   Execute's plate icon isn't updated. Procs and Party keep their own loops (they return at once when off).
+   Nameplates and Execute walk `ns.visiblePlates` (from `NAME_PLATE_UNIT_ADDED/REMOVED`, seeded at load and on
+   `PLAYER_ENTERING_WORLD`) instead of all 40 tokens; `isObservable` still walks 1..40 (only while DoTs exist). The
+   displays' look checks compare each setting's value (`ns.settingsChanged`) instead of building a string per pass.
 
 Tuning constants (tick windows, tolerances, fallbacks) are at the top of `DoesItDie.lua` with the reasoning.
 
@@ -304,7 +315,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
     `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
     were read right.
-  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 167 and
+  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 169 and
     `Display.lua` 117 (2026-12-02; measure by appending `local` lines until `loadstring` in Lua 5.1 fails); features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
     (`lupa.lua51`), so going over fails it.

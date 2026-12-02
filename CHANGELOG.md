@@ -7,6 +7,7 @@
 
 - **Hunters: a dodged Scorpid Poison no longer adds a stack.** Your pet's poison that was dodged, parried or missed used to count as one more stack until the poison wore off. Thanks to knockatnight, whose comment review (issue #79) found it.
 - **Custom frame paths** (Advanced tab): a path with a missing middle part no longer picks up an unrelated frame named like its last part.
+- **Less CPU when nothing is showing** (issue #78). Out of combat with no target, no focus and none of your DoTs up, DoesItDie now stops its update loops; a target, combat or a cast starts them again at once. Nameplates and the execute icon also only look at the plates on screen, and the marker no longer rebuilds its look 10 times a second. knockatnight measured the addon at a third of all addon time while idle and found all three fixes. One trade-off: while idle, the execute icon beside a low-health mob's nameplate only updates once you target something or enter combat.
 
 ## v0.12.0
 
