@@ -109,7 +109,8 @@ Consequences for the design:
    the real length (haste shortens the interval). UPDATE is pushback: the end moves earlier, the ticks keep their
    rhythm and those past the new end stop counting. STOP before the end (moving, interrupt, cancel) ends it there;
    a STOP while `UnitChannelInfo` still reports a channel belongs to the channel the current one replaced (Mind Flay
-   recast) and is ignored. START and SUCCEEDED may come in either order (each waits 1 s for the other). Expiry is the
+   recast) and is ignored, so a new channel's start ends the one before it (a different spell's DoT, Drain Life right
+   after Drain Soul, would otherwise keep its ticks; issue #80). START and SUCCEEDED may come in either order (each waits 1 s for the other). Expiry is the
    channel's end plus how late its ticks land (`channelShift`, from `anchorTick`), so Arcane Missiles' missiles in
    flight still count (`PROJECTILE_DOTS` gives its first tick the travel allowance). Remaining ticks are counted
    without rounding up (`channel.ticksLeft`). Tick rhythm: Drain Life and Arcane Missiles state it, Mind Flay 1 s
@@ -180,6 +181,12 @@ Consequences for the design:
    starts a fresh one, so a new pull can't mix in; the meter read is one pcall with `canaccesstable` on every row,
    retried for up to 10 s while empty or secret. Verified in-game (2026-11-05, warlock): after combat, Current gave readable per-spell totals for
    Corruption, Bane of Agony and Immolate, with every tick of the fight counted as hidden.
+   **Wrack** (issue #80, in-game 2026-12-02): while it's channeled, each Corruption, Bane of Agony or Siphon Life tick
+   schedules the next at half the interval (the end doesn't move), so they land extra ticks that match no DoT and
+   the marker errs low meanwhile. The meter's total holds them, so a combat where Wrack was cast at a mob
+   (`SHADOW_SPEEDUP_CHANNELS`, `combatWracked`) teaches that mob's Shadow DoTs nothing (`meterSkipReason`). Its own
+   damage is read from the hotfixed tooltip ("for 6 sec, inflicting 60 Shadow damage every 1 sec"; only that part
+   was reported, `tools/data/forever_spellbook.json` still has the old one). Counting the extra ticks is not done.
    **Damage-amplifying debuffs** (`DAMAGE_AMPLIFIERS`, e.g. Rogue **Hemorrhage**, +15% to Garrote and Rupture for 15 s):
    tracked per mob (`ampsByTarget`) from the player's casts, with the same `avoidJustBefore` / `OUTCOME_WINDOW` drop
    handling as builders and DoTs (a dodged/missed recast restores the earlier debuff). `tickMultiplier` combines

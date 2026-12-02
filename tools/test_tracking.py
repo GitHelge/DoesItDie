@@ -120,6 +120,9 @@ local SPELLS = {
     [41] = { "Curse of Tongues", "Forces the target to speak in Demonic, increasing the casting time of all spells by 60%. Only one Curse per Warlock can be active on any one target. Lasts 30 sec." },
     [42] = { "Curse of Exhaustion", "Reduces the target's movement speed by 30% for 12 sec. Only one Curse per Warlock can be active on any one target." },
     [37] = { "Curse of Weakness", "Physical damage caused by the target is reduced by 37 for 2 min. Only one Curse per Warlock can be active on any one target." },
+    -- Wrack since its hotfix (issue #80): the length comes first and there's no "Lasts". Only this part of the
+    -- wording was reported; the rest is a guess.
+    [43] = { "Wrack", "Tears the target apart from within for 6 sec, inflicting 60 Shadow damage every 1 sec." },
     [15] = { "Explosive Trap", "Place a Fire trap that explodes when an enemy approaches, causing 201 to 257 Fire damage and 330 additional Fire damage over 20 sec to all within 10 yards. Trap will exist for 1 min. Only one Fire trap can be active at a time." },
 }
 local function spellNameAndDescription(id) return SPELLS[id][1], SPELLS[id][2] end
@@ -961,6 +964,20 @@ for _ in range(4):
     sim.advance(3); sim.hit(10, 32)
 check("Meter: readable ticks learn as before, meter doesn't override", (sim.meter(16, 80), sim.learned(16)), (0, 10))
 
+# Wrack speeds up the player's other Shadow DoTs on its mob (issue #80): the meter then holds ticks the tally never
+# counted, so those DoTs learn nothing from that combat. Other mobs and other schools still learn.
+sim.reset(); sim.cast(16); hidden_ticks(4, 3, 32); sim.cast(43)
+check("Wrack on the SW:Pain mob: SW:Pain not learned from the meter", (sim.meter(16, 60), sim.learned(16)), (0, None))
+check("  logged", "LEARN Shadow Word: Pain skipped: Wrack sped up its ticks" in sim.log(), True)
+sim.reset(); sim.cast(16); hidden_ticks(4, 3, 32); sim.endCombat(); sim.cast(16); hidden_ticks(4, 3, 32)
+check("  the next combat without Wrack learns again", (sim.meter(16, 48), sim.learned(16)), (1, 12))
+sim.reset(); sim.target("B"); sim.cast(43); sim.target("A"); sim.cast(16); hidden_ticks(4, 3, 32)
+check("  Wrack on another mob: SW:Pain still learns", (sim.meter(16, 48), sim.learned(16)), (1, 12))
+sim.reset(); sim.cast(8); hidden_ticks(5, 3, 4); sim.cast(43)
+check("  a Fire DoT on the Wracked mob still learns", (sim.meter(8, 37), sim.learned(8)), (1, 4.8))
+sim.reset(); sim.cast(43)
+check("Wrack's own tooltip ('for 6 sec, inflicting 60 ... every 1 sec'): 6 ticks of 60", sim.marker(), "360 dmg from 1 DoT(s)")
+
 # Upstream bug fixes (Ironship / DoesItDiePlus).
 # The upfront hit in every English wording, in German, and none guessed for other languages.
 sim.reset(); sim.cast(2); hidden_ticks(3, 3, 1)
@@ -1203,6 +1220,14 @@ check("Mind Flay clipped and recast (stop, start, cast): the new one's 390", sim
 sim.reset(); sim.learn(27, 130); sim.cast(27); sim.channelStart(27, 3.0)
 sim.advance(1.5); sim.cast(27); sim.channelStart(27, 3.0); sim.lateChannelStop()
 check("  old channel's stop arriving after the new start: ignored", sim.marker(), "390 dmg from 1 DoT(s)")
+
+# A different channel started before the old one's stop (Drain Life right after Drain Soul, issue #80): the late
+# stop is ignored (still channeling), so the new channel's start ends the old one.
+sim.reset(); sim.learn(29, 84); sim.learn(26, 51); sim.cast(29); sim.channelStart(29, 15.0)
+sim.advance(3.0); sim.hit(84, 32); sim.advance(1.0)
+sim.cast(26); sim.channelStart(26, 5.0); sim.lateChannelStop()
+check("Drain Soul then Drain Life (start before the late stop): only Drain Life's 255 left", sim.marker(), "255 dmg from 2 DoT(s)")
+check("  logged as Drain Soul stopping early", "CHANNEL Drain Soul stopped" in sim.log(), True)
 
 # Arcane Missiles: each missile lands ~0.4s after its tick; the end moves with them.
 sim.reset(); sim.learn(28, 209); sim.cast(28); sim.channelStart(28, 5.0)

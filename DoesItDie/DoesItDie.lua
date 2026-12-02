@@ -87,6 +87,13 @@ local IGNORED_SPELLS = {
 -- first plausible unmatched tick of its school while it's armed. See springTrap.
 local TRAP_DOTS = { ["Immolation Trap"] = true }
 
+-- Channels that speed up the player's other Shadow DoTs on their mob (issue #80, in-game on Forever 2026-12-02):
+-- while Wrack is channeled, each Corruption, Bane of Agony or Siphon Life tick schedules the next one at half the
+-- interval, without moving the end, so those DoTs land extra ticks. The extra ticks match no DoT, so the marker
+-- errs low meanwhile, but the damage meter's total holds them: a combat with Wrack on a mob teaches its Shadow DoTs
+-- nothing from the meter (combatWracked, meterSkipReason).
+local SHADOW_SPEEDUP_CHANNELS = { ["Wrack"] = true }
+
 -- DoTs that stack on one mob, with their stack cap: each cast adds an application. Seen in-game on Forever
 -- (Lacerate, log 93290.7 and 92550.3, 2026-11-13): a new stack keeps the running tick rhythm (hits stayed on the
 -- first cast's 3s beat through four recasts) and refreshes the duration. Re-anchoring on each recast lost every
@@ -148,7 +155,7 @@ local AMP_UNSEEN_SECONDS = 30
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
-    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS }
+    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS, SHADOW_SPEEDUP_CHANNELS }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -421,7 +428,8 @@ local function parseDot(desc, comboPoints)
         amount, every = desc:match("(%d+) health.-every (%d+%.?%d*) sec")
         words = ""
     end
-    local lasts = desc:match("[Ll]asts (%d+%.?%d*) sec")
+    -- Wrack since its hotfix states the length first: "for 6 sec, inflicting 60 Shadow damage every 1 sec" (#80).
+    local lasts = desc:match("[Ll]asts (%d+%.?%d*) sec") or desc:match("for (%d+%.?%d*) sec,? inflicting %d")
     if amount and every and lasts then
         every, lasts = tonumber(every), tonumber(lasts)
         if every > 0 and lasts > 0 then
@@ -633,12 +641,14 @@ ns.crit = CRIT
 -- description's proportion. combatTally: learned-size key -> what this combat counted (its casts' DoTs too);
 -- combatUntracked: spells cast at no known mob; combatReadable: keys a readable tick taught this combat. The meter
 -- counts every mob, the tally only what was seen, so learnFromMeter only learns when the two can match.
-local combatTally, combatUntracked, combatReadable = {}, {}, {}
+-- combatWracked: mob keys a SHADOW_SPEEDUP_CHANNELS spell was cast at this combat.
+local combatTally, combatUntracked, combatReadable, combatWracked = {}, {}, {}, {}
 
 -- This combat's tally, and a fresh one for the next (a new pull right after must not mix into it).
 local function takeCombatTally()
-    local counted = { keys = combatTally, untracked = combatUntracked, readable = combatReadable }
-    combatTally, combatUntracked, combatReadable = {}, {}, {}
+    local counted = { keys = combatTally, untracked = combatUntracked, readable = combatReadable,
+        wracked = combatWracked }
+    combatTally, combatUntracked, combatReadable, combatWracked = {}, {}, {}, {}
     return counted
 end
 
@@ -1236,9 +1246,23 @@ function channel.ticksLeft(dot)
     return math.max(0, math.floor((dot.expiresAt - dot.nextTickAt + 0.05) / dot.interval) + 1)
 end
 
+-- Ends a channel's DoT at `at` when that's before its planned end. Returns true when it was cut short.
+function channel.finish(dot, at)
+    local endAt = dot.channelEndAt or (dot.expiresAt - (dot.channelShift or 0))
+    if at >= endAt - CHANNEL_END_SLACK then return end
+    channel.setEnd(dot, at)
+    trace(string.format("CHANNEL %s stopped %.2fs early, %d tick(s) still landing", tostring(dot.name), endAt - at,
+        channel.ticksLeft(dot)))
+    return true
+end
+
 -- The cast's DoT is a channel: take its real timing (when UnitChannelInfo can be read) and follow its events.
+-- A new channel ends the one before it: when its START comes before the old one's STOP, onStop ignores that late
+-- STOP (still channeling), so a different spell's DoT (Drain Life right after Drain Soul) would keep its ticks.
 function channel.begin(dot, startAt, endAt)
     dot.channel = true
+    local previous = channel.dot
+    if previous and previous ~= dot then channel.finish(previous, startAt or GetTime()) end
     channel.dot = dot
     if not startAt or dot.ticksSeen > 0 then
         trace("CHANNEL " .. tostring(dot.name) .. " started (timing unreadable: the tooltip's is kept)")
@@ -1302,13 +1326,7 @@ function channel.onStop()
         return
     end
     channel.dot = nil
-    local now = GetTime()
-    local endAt = dot.channelEndAt or (dot.expiresAt - (dot.channelShift or 0))
-    if now >= endAt - CHANNEL_END_SLACK then return end
-    channel.setEnd(dot, now)
-    trace(string.format("CHANNEL %s stopped %.2fs early, %d tick(s) still landing", tostring(dot.name), endAt - now,
-        channel.ticksLeft(dot)))
-    return true
+    return channel.finish(dot, GetTime())
 end
 
 -- Nature's Grasp cast: arms its roots (see GRASP). The size comes from the first Entangling Roots tooltip that reads.
@@ -1379,6 +1397,7 @@ local function onPlayerCast(spellID, castGUID)
         if armedTrap and desc:find("Fire trap") then armedTrap = nil end
     end
     if GRASP.spells[name] then return GRASP.arm(spellID, name, desc) end
+    if SHADOW_SPEEDUP_CHANNELS[name] and key then combatWracked[key] = true end
     if IGNORED_SPELLS[name] then return end
     local ampSpec = DAMAGE_AMPLIFIERS[name]
     if ampSpec and ampSpec.class and select(2, UnitClass("player")) ~= ampSpec.class then ampSpec = nil end
@@ -1966,6 +1985,13 @@ local function meterSkipReason(key, t, counted, totals, keysPerSpell)
     -- aren't in this tally, so nothing can say whether every tick was seen.
     if #t.dots == 0 then return "not cast this combat" end
     if counted.untracked[t.spellID] then return "a cast had no known target, so the meter has damage not counted here" end
+    if t.school == SCHOOL_MASKS.Shadow and counted.wracked and not SHADOW_SPEEDUP_CHANNELS[t.name] then
+        for _, dot in ipairs(t.dots) do
+            if dot.targetKey and counted.wracked[dot.targetKey] then
+                return "Wrack sped up its ticks on a mob, so the meter has ticks not counted here"
+            end
+        end
+    end
     -- Not counted: an avoided cast (it dealt nothing) and a stack's earlier application (its ticks went on in
     -- the stack that replaced it).
     for _, dot in ipairs(t.dots) do
