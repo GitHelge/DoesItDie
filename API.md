@@ -18,16 +18,16 @@ the ones the tracking can keep up to date, since `UNIT_COMBAT` only reports hits
 
 ### `DoesItDie.GetDoTs(unit) -> list`
 
-The player's DoTs on that mob, oldest first. A new table on every call, safe to keep. Each entry:
+The player's DoTs on that mob (and party members', see below), oldest first. A new table on every call, safe to keep. Each entry:
 
 | Field | |
 |---|---|
-| `name` | Spell name (as the client shows it) |
+| `name` | Spell name (as the client shows it; `Spell <id>` or the ID as text when it can't be read) |
 | `spellID` | Spell ID of the cast |
 | `school` | School bit mask (1 Physical, 2 Holy, 4 Fire, 8 Nature, 16 Frost, 32 Shadow, 64 Arcane) |
 | `damage` | Remaining damage (rounded) |
-| `appliedAt`, `expiresAt` | `GetTime()` seconds |
-| `provisional` | `true` while the spell is still being cast (it's dropped if the cast fails) |
+| `appliedAt`, `expiresAt` | `GetTime()` seconds. For `remote` entries `appliedAt` is when the last message came, not the cast |
+| `provisional` | `true` while the spell is still being cast (it's dropped if the cast fails), and for an armed trap's preview |
 | `remote` | `true` for a party member's DoT (only with the "Share DoTs with party" option on), else `false` |
 | `sender` | For `remote` entries, the party member who sent it (character name, without realm) |
 
@@ -37,7 +37,7 @@ party" option on, party members' DoTs are included here and in `GetRemainingDama
 ### `DoesItDie.RegisterCallback(owner, func)` / `DoesItDie.UnregisterCallback(owner)`
 
 `func(event, unit)` runs when the remaining damage on `target`, `focus` or a `nameplateN` changes, or that unit now
-shows another mob. `event` is `"DOTS_CHANGED"`. `owner` is any value identifying you (your addon's name, a frame);
+shows another mob with DoTs (a unit moving between two mobs without any fires nothing). `event` is `"DOTS_CHANGED"`. `owner` is any value identifying you (your addon's name, a frame);
 registering again with the same owner replaces the function. Changes are checked every 0.1 seconds and on casts and
 ticks. Errors in your function are caught and logged in DoesItDie's log; they don't stop other callbacks.
 

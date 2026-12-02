@@ -74,8 +74,8 @@ end
 -- Names
 ---------------------------------------------------------------------------
 
--- One spell ID per entry of DoesItDie.lua's name-keyed tables (KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME,
--- IGNORED_SPELLS, PROJECTILE_DOTS), Classic Era rank 1; all ranks share the name. At load the tables also get the
+-- One spell ID per entry of DoesItDie.lua's name-keyed tables (NAME_TABLES: KNOWN_TICK_INTERVALS, TICK_SHAPES,
+-- SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS and the rest), Classic Era rank 1; all ranks share the name. At load the tables also get the
 -- name the client itself reports for it, whatever the language, and Forever's own renames (980 is its Bane of
 -- Agony). Frostfire Bolt is Forever's own spell with no known ID: it relies on each language's names.
 L.SPELL_IDS = {

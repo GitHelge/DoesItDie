@@ -4,8 +4,8 @@
 --
 -- A setting holds a frame path: a global frame name, optionally followed by keys, e.g. "MyTargetFrame.Health".
 -- The options' "Pick" button fills one in from the frame under the mouse. The marker only needs the health
--- bar's rectangle (it's laid over it, filling left to right on the same max-health scale), so any bar that fills
--- left to right and whose frame is exactly the fill area works.
+-- bar's rectangle (it's laid over it, on the same max-health scale), so any bar that fills sideways and whose frame
+-- is exactly the fill area works (right to left with the Advanced tab's targetFillDirection, or auto).
 
 local _, ns = ...
 local T = ns.locale.T -- the addon's text in the window language (Locale.lua)
@@ -33,10 +33,12 @@ function ns.resolveFramePath(path)
     path = strtrim(path)
     if path == "" then return nil end
     local ok, object = pcall(function()
-        local object
+        local object, first = nil, true
         for part in path:gmatch("[^%.]+") do
-            if object == nil then
-                object = _G[part]
+            if first then
+                object, first = _G[part], false
+            elseif object == nil then
+                return nil -- a missing middle part: not a global of the next part's name
             elseif type(object) == "table" then
                 object = object[part]
             else
@@ -217,8 +219,8 @@ end
 ---------------------------------------------------------------------------
 
 -- Health bars usually don't take the mouse themselves (the unit button around them does), so the mouse focus
--- only says which frame the cursor is on. Pick searches that frame's whole top-level frame for what's under
--- the cursor and takes the smallest match: a StatusBar for "bar", any frame or texture for "anchor".
+-- only says which frame the cursor is on. Pick searches that frame's top-level frame (8 levels deep) for what's
+-- under the cursor and takes the smallest match: a StatusBar for "bar", a texture for "anchor".
 
 local MIN_ANCHOR_SIZE = 12
 local picker -- { kind, onPick, candidate }

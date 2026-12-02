@@ -14,8 +14,8 @@
 -- Messages (prefix "DoesItDie"):
 --   M;1;<guid>;<dots>  my DoTs on that mob, replacing what I sent before; dots = spellID:school:damage:nextTickIn:
 --                      ticksLeft:interval, comma-separated; empty = none left
---   H;1;q / H;1;a      hello query (I just turned it on or joined) / answer. Nothing is sent until someone answers,
---                      so a party without the addon costs nothing.
+--   H;1;q / H;1;a      hello query (I just turned it on or joined) / answer. Only the hello (every 20 s) goes out until
+--                      someone answers, so a party without the addon costs next to nothing.
 -- Times travel as seconds from now (GetTime() differs per machine); the receiver anchors them to its own clock on
 -- arrival and steps the damage down tick by tick.
 
@@ -72,7 +72,8 @@ local function enabled()
     return ns.db ~= nil and ns.db.partyDots == true
 end
 
--- A creature GUID ("Creature-0-6826-..."), the only mob key both clients share. Not plate:nameplateN or target.
+-- A GUID ("Creature-0-6826-..."; the pattern takes any type, Player- and Pet- too), the only mob key both
+-- clients share. Not plate:nameplateN or target.
 local function isGuid(key)
     return type(key) == "string" and not isSecret(key) and key:match("^%a+%-%d+%-") ~= nil
 end
@@ -101,7 +102,7 @@ end
 ---------------------------------------------------------------------------
 
 -- dots: { spellID, school, damage, nextTickIn, ticksLeft, interval } each. Dots with unreadable fields are skipped;
--- dots that don't fit in 255 bytes are left out.
+-- the list stops at the first dot that doesn't fit in 255 bytes.
 function party.encode(guid, dots)
     local msg = "M;" .. VERSION .. ";" .. guid .. ";"
     local first = true
@@ -214,7 +215,6 @@ local function refill(now)
     tokensAt = now
 end
 
--- One send through the bucket. True when the client accepted it.
 -- At load, and again before sending in case C_ChatInfo wasn't there yet.
 local function ensurePrefix()
     if prefixRegistered or not (C_ChatInfo and type(C_ChatInfo.RegisterAddonMessagePrefix) == "function") then
@@ -224,6 +224,7 @@ local function ensurePrefix()
 end
 ensurePrefix()
 
+-- One send through the bucket. True when the client accepted it.
 local function send(msg, now)
     if not (C_ChatInfo and type(C_ChatInfo.SendAddonMessage) == "function") then return false end
     ensurePrefix()

@@ -160,7 +160,7 @@ skull:SetPoint("RIGHT", skullBar:GetStatusBarTexture(), "RIGHT")
 
 local skullPulse = skull:CreateAnimationGroup()
 skullPulse:SetLooping("BOUNCE")
--- (Setup-only locals go in do ... end blocks: the file is close to Lua's 200 top-level locals limit.)
+-- (Setup-only locals go in do ... end blocks: the file uses 117 of Lua's 200 top-level locals.)
 do
     local skullPulseAlpha = skullPulse:CreateAnimation("Alpha")
     skullPulseAlpha:SetFromAlpha(1)
@@ -180,7 +180,7 @@ plainSkull:SetAllPoints()
 
 -- Damage marker: a StatusBar laid over the whole health bar with max = max health (secret), so it shares
 -- the health bar's scale. Its fill (invisible itself) spans the damage the DoTs still have to deal,
--- measured from the bar's left edge; the visible fill, outline and flash are drawn on top of that span.
+-- measured from the bar's left edge (right when reversed, setFillDirection); the visible fill, outline and flash are drawn on top of that span.
 -- If the green ends inside the marker, the current DoTs will kill the target.
 local remainingBar = CreateFrame("StatusBar", "DoesItDieRemaining", UIParent)
 remainingBar:SetStatusBarTexture(WHITE)
@@ -336,7 +336,7 @@ local shineMove = shineSweep:CreateAnimation("Translation")
 shineMove:SetDuration(SHINE_DURATION)
 shineMove:SetSmoothing("IN_OUT")
 
--- Spark: bright flare on the span's right end that only appears when a DoT lands (a constant glow there
+-- Spark: bright flare on the span's far end (the left when reversed) that only appears when a DoT lands (a constant glow there
 -- hides exactly the edge you need to read). Invisible at rest; the punch animation fades it in and out.
 local sparkLayer = CreateFrame("Frame", nil, remainingBar)
 sparkLayer:SetAllPoints()
@@ -420,7 +420,8 @@ local APPEARANCE_KEYS = {
     "showLabel", "labelSize", "labelColor", "labelPosition",
 }
 local appliedSignature
-local skullAnchor -- what the skull is centered on (portrait, else target frame, else screen)
+local skullAnchor -- what the skull is centered on (portrait, a custom or known frame's bar, else target frame,
+                  -- else screen)
 
 local function positionSkull()
     skullWindow:ClearAllPoints()
@@ -677,7 +678,8 @@ local function updateSegments(entries)
     return entries and cumulative or nil
 end
 
--- "DoTs: Corruption 60 · Immolate 45", each name in its segment's color.
+-- "DoTs: Corruption 60 · Immolate 45", each name in its segment's color (past the
+-- 8 segments, in palette colors no segment shows).
 local function breakdownText(entries)
     local parts = {}
     for _, entry in ipairs(entries) do
@@ -799,7 +801,7 @@ local STRATA_RANK = {
 local LAYER_CHECK_INTERVAL = 1
 -- The walk below visits every frame under the target frame. Other addons can hang many frames there (and keep
 -- adding them), and a walk over thousands of frames every second caused ~80 ms stutters (issue #36), so it stops
--- after this many. A walk slower than SLOW_LAYER_MS is logged once, naming the frame and the count.
+-- after this many. A walk slower than SLOW_LAYER_MS, or one that hits the cap, is logged once, naming the frame and the count.
 local MAX_LAYER_FRAMES = 300
 local SLOW_LAYER_MS = 10
 
@@ -879,8 +881,8 @@ local function recheckAttach(now)
     attach()
 end
 
--- Keeps our marker and skull above everything on the target frame. Checked only while they show (throttled)
--- because Blizzard can re-layer the frame at any time; nothing needs layering while they're hidden.
+-- Keeps our marker and skull above everything on the target frame. Checked while they show (throttled), before
+-- showing them and when the host changes, because Blizzard can re-layer the frame at any time; nothing needs layering while they're hidden.
 local layerCheckedAt, lastStrata, lastLevel, layerErrorLogged, slowLayerLogged = 0, nil, nil, false, false
 local function updateLayering(now)
     if now - layerCheckedAt < LAYER_CHECK_INTERVAL then return end

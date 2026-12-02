@@ -1,11 +1,11 @@
 -- DoesItDie options window (/did).
 --
 -- Left: a live preview. The addon's real marker and kill icon are attached to a mock target frame here (see
--- ns.setDisplayHost in DoesItDie.lua) and fed plain numbers from the preview sliders, so the preview runs the
+-- ns.setDisplayHost in Display.lua) and fed plain numbers from the preview sliders, so the preview runs the
 -- same drawing code as combat. Right: tabbed settings. Top: presets.
 --
 -- Controls are built from basic widgets (CheckButton, Slider, Button) rather than Blizzard templates, so they
--- don't depend on templates behaving the same in Forever. Settings are written straight to ns.db.
+-- don't depend on templates behaving the same in Forever (buttons and the close button excepted). Settings are written straight to ns.db.
 --
 -- The search box in the title bar shows the matching settings of every tab on one page (applySearch).
 
@@ -14,7 +14,7 @@ local T = ns.locale.T -- the window's text in the window language (Locale.lua)
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 -- Wide enough for the eight English tab names in a row (longer translations wrap to a second row, layoutTabs).
--- Tabs taller than the settings area scroll (addTab).
+-- Tabs taller than the settings area scroll (addScrollPage).
 local WINDOW_WIDTH, WINDOW_HEIGHT = 860, 548
 local HEADER_HEIGHT = 52 -- title bar: title, presets, close button
 local PREVIEW_WIDTH = 290

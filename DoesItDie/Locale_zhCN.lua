@@ -127,7 +127,7 @@ local function parseDot(desc, comboPoints)
     if total and duration and duration > 0 then return total, school, duration end
 
     -- A drain stated as a rate: "每3秒将目标的11点生命值转移给施法者，持续30秒" (Siphon Life; its school comes from
-    -- SCHOOL_BY_NAME). Drain Life reads the same way but is ignored by name.
+    -- SCHOOL_BY_NAME). Drain Life reads the same way and is tracked as a channel.
     local every, amount = desc:match("每([0-9]+%.?[0-9]*)秒[^0-9]-([0-9]+)点生命值")
     local lasts = desc:match("持续([0-9]+%.?[0-9]*)秒")
     if every and amount and lasts then

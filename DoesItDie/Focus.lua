@@ -9,7 +9,7 @@
 --
 -- The widgets hang off a frame of our own rather than the bar's parent: unit frame addons may put the bar in a
 -- clipping frame, which would cut off a kill icon beside the bar. So they're hidden by hand whenever there's no
--- focus, the bar isn't visible or there are no DoTs, and pinned so the nameplate refresh leaves them alone.
+-- focus (or it's dead), the mode is off, the bar isn't visible, the world map is open or there are no DoTs, and pinned so the nameplate refresh leaves them alone.
 
 local _, ns = ...
 

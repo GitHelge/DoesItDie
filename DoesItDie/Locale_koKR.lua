@@ -108,7 +108,8 @@ local function parseDot(desc, comboPoints)
     if total and duration and duration > 0 then return total, school, duration end
 
     -- A drain stated as a rate: "3초마다 11의 생명력을 흡수합니다. 30초 동안 지속됩니다." (Siphon Life; its school
-    -- comes from SCHOOL_BY_NAME). Drain Life and Drain Mana read the same way but are ignored by name.
+    -- comes from SCHOOL_BY_NAME). Drain Life reads the same way and is tracked as a channel; Drain Mana is ignored by
+    -- name.
     local every, amount = desc:match("([0-9]+%.?[0-9]*)초마다 ([0-9]+)의 생명력을 흡수")
     local lasts = desc:match("([0-9]+%.?[0-9]*)초 동안 지속")
     if every and amount and lasts then
