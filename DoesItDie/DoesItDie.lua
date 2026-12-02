@@ -122,11 +122,28 @@ local GRASP = {
 
 -- Debuffs the player puts on a mob that increase the damage of some of their DoTs on it. Bonus and duration are read
 -- from the spell's description when possible (falling back to the defaults below for non-English clients). `affects`
--- is a name-keyed table in NAME_TABLES too, so localized spell names match through Locale.lua.
+-- is a name-keyed table in NAME_TABLES too, so localized spell names match through Locale.lua; `magic` covers every
+-- DoT that isn't Physical instead. Debuffs sharing a `slot` replace each other on a mob (default: their own name).
+-- `school`: the amplifier is a spell of that school (the Curses are Shadow, 32), so a melee avoid or an avoid in another
+-- known school around its cast isn't its outcome, and no hit says it landed (it deals no damage); see ampOwnsAvoid.
 local HEMORRHAGE_AFFECTS = { ["Garrote"] = true, ["Rupture"] = true }
 local DAMAGE_AMPLIFIERS = {
     ["Hemorrhage"] = { bonus = 0.15, duration = 15, affects = HEMORRHAGE_AFFECTS, class = "ROGUE" },
+    -- Forever's Curse of the Elements: "Curses the target for 5 min, reducing Magic resistances by 60 and increasing
+    -- Magic damage taken by 8%" (rank 3; Classic's only raised Fire and Frost). Forever has no Curse of Shadows.
+    -- By rank, for tooltips the English patterns can't read (foreverchanges.pro; rank 3's ID is the one seen in game);
+    -- an ID not listed gets the lowest rank's 4%, erring low like the rest of the estimate.
+    ["Curse of the Elements"] = { bonus = 0.04, duration = 300, magic = true, slot = "Curse", class = "WARLOCK",
+        school = 32, bonusByID = { [440892] = 0.04, [1311676] = 0.06, [1311677] = 0.08, [1311680] = 0.10 } },
+    -- "Only one Curse per Warlock can be active on any one target": the other Curses take the slot without a bonus,
+    -- so casting one ends Curse of the Elements there, and a resisted one keeps it (as a dodged Hemorrhage recast).
+    ["Curse of Weakness"] = { bonus = 0, duration = 120, slot = "Curse", class = "WARLOCK", school = 32 },
+    ["Curse of Recklessness"] = { bonus = 0, duration = 120, slot = "Curse", class = "WARLOCK", school = 32 },
+    ["Curse of Tongues"] = { bonus = 0, duration = 30, slot = "Curse", class = "WARLOCK", school = 32 },
+    ["Curse of Exhaustion"] = { bonus = 0, duration = 12, slot = "Curse", class = "WARLOCK", school = 32 },
 }
+-- An amplifier on a mob with none of our DoTs that hasn't been watched this long is let go early (see housekeep).
+local AMP_UNSEEN_SECONDS = 30
 
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
@@ -446,12 +463,18 @@ local function parseDirectPart(desc)
     return nil
 end
 
-local function parseAmplifier(desc, spec)
+local function parseAmplifier(desc, spec, spellID)
     local bonus, duration = spec.bonus, spec.duration
+    if spec.bonusByID and spellID and not isSecret(spellID) and spec.bonusByID[spellID] then
+        bonus = spec.bonusByID[spellID]
+    end
     if type(desc) == "string" and not isSecret(desc) then
-        local pct = tonumber(desc:match("(%d+)%%%s+increased"))
-        if pct and pct > 0 and pct <= 100 then bonus = pct / 100 end
+        -- "take 15% increased Rupture damage" (Hemorrhage), "Magic damage taken by 8%" (Curse of the Elements)
+        local pct = tonumber(desc:match("(%d+)%%%s+increased")) or tonumber(desc:match("damage taken by (%d+)%%"))
+        if pct and pct > 0 and pct <= 100 and spec.bonus > 0 then bonus = pct / 100 end
         local secs = tonumber(desc:match("[Ll]asts (%d+%.?%d*) sec"))
+        local mins = tonumber(desc:match("for (%d+%.?%d*) min"))
+        if not secs and mins then secs = mins * 60 end
         if secs and secs > 0 then duration = secs end
     end
     return 1 + bonus, duration
@@ -488,24 +511,40 @@ local function tickShape(dot, number)
     return shape[math.max(1, math.min(i, #shape))] * stacks
 end
 
--- Active damage-amplifying debuffs per mob: targetKey -> { [spellName] = { name, factor, affects, appliedAt, expiresAt } }.
+-- Active damage-amplifying debuffs per mob: targetKey -> { [slot] = { name, factor, affects, magic, appliedAt, expiresAt } }.
 local ampsByTarget = {}
-local lastAmpCast    -- { key, name, amp, previous, at, landedAt }: amplifier cast whose outcome isn't known yet
+local lastAmpCast    -- { key, slot, amp, previous, at, landedAt }: amplifier cast whose outcome isn't known yet
 
-local function ampFactor(key, dotName, when)
-    local amps = key and dotName and ampsByTarget[key]
+local function ampCovers(amp, dot)
+    if amp.magic then return type(dot.school) == "number" and dot.school ~= SCHOOL_MASKS.Physical end
+    return amp.affects ~= nil and amp.affects[dot.name] == true
+end
+
+local function ampFactor(dot, when)
+    local amps = dot.targetKey and dot.name and ampsByTarget[dot.targetKey]
     if not amps then return 1 end
     local factor = 1
     for _, amp in pairs(amps) do
-        if amp.affects[dotName] and when <= amp.expiresAt then
+        if not amp.forgotten and when <= amp.expiresAt and ampCovers(amp, dot) then
             factor = factor * amp.factor
         end
     end
     return factor
 end
 
+-- Whether a bonus we let go early (amp.forgotten, see housekeep) may still be on this DoT's mob: the estimate leaves
+-- it out (errs low), but a tick there may hold it, so nothing is learned from that mob until it would have expired.
+local function ampDoubtful(dot)
+    local amps = dot.targetKey and dot.name and ampsByTarget[dot.targetKey]
+    if not amps then return false end
+    for _, amp in pairs(amps) do
+        if amp.forgotten and amp.factor ~= 1 and ampCovers(amp, dot) then return true end
+    end
+    return false
+end
+
 local function tickMultiplier(dot, number, when)
-    return tickShape(dot, number) * ampFactor(dot.targetKey, dot.name, when)
+    return tickShape(dot, number) * ampFactor(dot, when)
 end
 
 -- A waiting DoT doesn't count toward the marker until its first tick lands (see WAIT_MODES).
@@ -625,11 +664,13 @@ local function tallyCast(dot, direct)
     else
         dot.directPart = direct
     end
+    if ampDoubtful(dot) then t.ampDoubt = true end
 end
 
 -- isCrit nil: the tick's crit flag wasn't readable (learnFromMeter then expects the spell's usual crit rate).
 local function tallyHiddenTick(dot, factor, isCrit)
     local t = tallyFor(dot)
+    if t and ampDoubtful(dot) then t.ampDoubt = true end
     if t then
         t.factors = t.factors + factor
         t.ticks = t.ticks + 1
@@ -664,6 +705,16 @@ local AVOIDED_ACTIONS = {
 }
 -- Spells can't be dodged or parried: next to a spell DoT, these were someone's melee (usually the pet's).
 local MELEE_ONLY_AVOIDS = { DODGE = true, PARRY = true, DEFLECT = true }
+
+-- Whether an avoid on the mob can be an amplifier's own outcome. Hemorrhage (no `school`) takes any; a spell can't be
+-- dodged, parried or deflected (a pet's or party member's swing), and an avoid in another known school is someone
+-- else's (an Imp's resisted Firebolt). An unreadable school is taken as its own.
+local function ampOwnsAvoid(spellSchool, action, school)
+    if not spellSchool then return true end
+    if MELEE_ONLY_AVOIDS[action] then return false end
+    if type(school) == "number" and not isSecret(school) and school ~= spellSchool then return false end
+    return true
+end
 local lastBuilder    -- { key, points, at }: builder whose outcome isn't known yet
 -- A DoT with a direct part (Rake, Immolate) gets two results: the direct part can hit while the DoT itself is
 -- IMMUNE (a bleed on a mob immune to bleeds). So a cast whose direct part hit stays pending (landedAt) for the
@@ -972,13 +1023,13 @@ local function onAvoided(key, action, school)
     if lastAmpCast and lastAmpCast.key == key then
         if now - lastAmpCast.at > OUTCOME_WINDOW then
             lastAmpCast = nil
-        elseif not lastAmpCast.landedAt then
+        elseif not lastAmpCast.landedAt and ampOwnsAvoid(lastAmpCast.amp.school, action, school) then
             local amps = ampsByTarget[key]
-            if amps and amps[lastAmpCast.name] == lastAmpCast.amp then
-                amps[lastAmpCast.name] = lastAmpCast.previous
+            if amps and amps[lastAmpCast.slot] == lastAmpCast.amp then
+                amps[lastAmpCast.slot] = lastAmpCast.previous
                 if next(amps) == nil then ampsByTarget[key] = nil end
                 trace(string.format("AVOID %s (school %s) right after %s; %s", action, tostring(school),
-                    lastAmpCast.name, lastAmpCast.previous and "keeping the earlier one" or "dropped"))
+                    lastAmpCast.amp.name, lastAmpCast.previous and "keeping the earlier one" or "dropped"))
             end
             lastAmpCast = nil
         end
@@ -1009,7 +1060,10 @@ local function onHit(key, school)
         lastOutcome.immune = prior
     end
     if lastBuilder and lastBuilder.key == key then lastBuilder = nil end
-    if lastAmpCast and lastAmpCast.key == key and not lastAmpCast.landedAt then lastAmpCast.landedAt = now end
+    -- A spell amplifier deals no damage, so a hit on the mob (a DoT tick, a pet's swing) doesn't say it landed.
+    if lastAmpCast and lastAmpCast.key == key and not lastAmpCast.landedAt and not lastAmpCast.amp.school then
+        lastAmpCast.landedAt = now
+    end
     -- UNIT_COMBAT can hand out a secret school; this runs before the amount/school guard, so never compare it.
     local schoolKnown = not isSecret(school)
     if lastDotCast and lastDotCast.key == key and not lastDotCast.landedAt
@@ -1330,17 +1384,19 @@ local function onPlayerCast(spellID, castGUID)
     if ampSpec and ampSpec.class and select(2, UnitClass("player")) ~= ampSpec.class then ampSpec = nil end
     if ampSpec and key then
         local avoided = avoidJustBefore(key)
+        if avoided and not ampOwnsAvoid(ampSpec.school, avoided.action, avoided.school) then avoided = nil end
         if avoided then
             trace(string.format("AVOID %s right before %s; skipped", avoided.action, name))
         else
             local now = GetTime()
-            local factor, ampDuration = parseAmplifier(desc, ampSpec)
+            local factor, ampDuration = parseAmplifier(desc, ampSpec, spellID)
+            local slot = ampSpec.slot or name
             ampsByTarget[key] = ampsByTarget[key] or {}
-            local previous = ampsByTarget[key][name]
-            local amp = { name = name, factor = factor, affects = ampSpec.affects,
-                appliedAt = now, expiresAt = now + ampDuration }
-            ampsByTarget[key][name] = amp
-            lastAmpCast = { key = key, name = name, amp = amp, previous = previous, at = now }
+            local previous = ampsByTarget[key][slot]
+            local amp = { name = name, factor = factor, affects = ampSpec.affects, magic = ampSpec.magic,
+                school = ampSpec.school, appliedAt = now, expiresAt = now + ampDuration }
+            ampsByTarget[key][slot] = amp
+            lastAmpCast = { key = key, slot = slot, amp = amp, previous = previous, at = now }
             trace(string.format("AMP %s (id %d): x%.2f for %gs%s", name, spellID, factor, ampDuration,
                 key ~= unitKey("target") and (" on " .. tostring(key) .. ", the target when sent") or ""))
         end
@@ -1384,6 +1440,7 @@ local function onPlayerCast(spellID, castGUID)
     local previous = dotsByTarget[key][name]
     local dot = newDot(spellID, tickKey, name, total, school, duration, statedInterval, now)
     dot.targetKey = key
+    dot.directFactor = ampFactor(dot, now) -- an amplifier on the mob also raises the upfront hit (learnFromMeter)
     local stacking = STACKING_DOTS[name]
     if stacking and stacking.class and select(2, UnitClass("player")) ~= stacking.class then stacking = nil end
     if previous and stacking then stackOnto(dot, previous, stacking.cap) end
@@ -1525,6 +1582,11 @@ local function referenceTickSize(dot)
 end
 
 local function saveLearnedTick(dot)
+    if ampDoubtful(dot) then
+        local t = tallyFor(dot)
+        if t then t.ampDoubt = true end
+        return
+    end
     if dot.tickKey and dot.normalTicks > 0 then
         db.ticks[dot.tickKey] = math.floor(dot.tickSum / dot.normalTicks * 10 + 0.5) / 10
         combatReadable[dot.tickKey] = true -- the meter's total then holds ticks the tally didn't count
@@ -1625,7 +1687,11 @@ local function recordTick(dot, amount, isCrit, index, now)
     dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = amount, factor, isCrit
     dot.offBeatCandidate = nil
     CRIT.note(dot, isCrit)
-    if not isCrit and amount > 0 then
+    -- On a mob that may still hold a bonus we let go (ampDoubtful), the tick's size can't be trusted: it keeps the
+    -- rhythm but feeds neither this DoT's average nor the store (saveLearnedTick notes the doubt for the meter).
+    if ampDoubtful(dot) then
+        saveLearnedTick(dot)
+    elseif not isCrit and amount > 0 then
         dot.tickSum = dot.tickSum + amount / factor
         dot.normalTicks = dot.normalTicks + 1
         saveLearnedTick(dot)
@@ -1895,6 +1961,7 @@ local function meterSkipReason(key, t, counted, totals, keysPerSpell)
     end
     if counted.readable[key] then return "a readable tick already taught it" end
     if t.unclear then return "its upfront hit can't be told apart in this client's language" end
+    if t.ampDoubt then return "a damage bonus let go early may still be on its mob" end
     -- Ticks of a DoT cast before this combat (Feign Death, an evade) or by a trap: the casts that fed the meter
     -- aren't in this tally, so nothing can say whether every tick was seen.
     if #t.dots == 0 then return "not cast this combat" end
@@ -1930,7 +1997,7 @@ local function learnFromMeter(spells, counted)
         else
             local direct = 0
             for _, dot in ipairs(t.dots) do
-                if not dot.avoided and dot.directPart then direct = direct + dot.directPart end
+                if not dot.avoided and dot.directPart then direct = direct + dot.directPart * (dot.directFactor or 1) end
             end
             -- Crits out (see CRIT): each crit tick counts as its multiplier's worth of normal ticks, so the size
             -- learned is a normal tick's. Ticks whose crit flag was unreadable count at the spell's usual rate.
@@ -2132,10 +2199,30 @@ local function housekeep(now)
         if next(dots) == nil then dotsByTarget[key] = nil end
     end
     for key, amps in pairs(ampsByTarget) do
-        for name, amp in pairs(amps) do
+        -- A mob we've left lets its debuffs go early: no DoTs of ours on it and not watched for AMP_UNSEEN_SECONDS.
+        -- It may have evaded (and lost the Curse) while we were away, and the bonus would still widen the marker when
+        -- we came back. A forgotten debuff stays listed until it would have expired: the estimate leaves it out (a
+        -- mob that's still cursed only loses the bonus until the next cast; errs low), and nothing is learned on that
+        -- mob meanwhile, since its ticks may still hold the bonus (ampDoubtful). Only mobs without our DoTs are
+        -- checked, at most once a second each (isObservable walks the nameplates).
+        local idle = dotsByTarget[key] == nil
+        for slot, amp in pairs(amps) do
             if now > amp.expiresAt + TICK_MATCH_WINDOW then
-                amps[name] = nil
-                trace("EXPIRE " .. name)
+                amps[slot] = nil
+                trace("EXPIRE " .. amp.name)
+            elseif amp.forgotten then
+                -- Kept only to keep learning off on that mob (see above).
+            elseif not idle then
+                amp.seenAt = now
+            elseif not amp.checkedAt or now - amp.checkedAt >= 1 then
+                amp.checkedAt = now
+                if isObservable(key) then
+                    amp.seenAt = now
+                elseif now - (amp.seenAt or amp.appliedAt) > AMP_UNSEEN_SECONDS then
+                    amp.forgotten = true
+                    trace(string.format("FORGET %s: no DoTs on its mob and not seen for %ds", amp.name,
+                        AMP_UNSEEN_SECONDS))
+                end
             end
         end
         if next(amps) == nil then ampsByTarget[key] = nil end
