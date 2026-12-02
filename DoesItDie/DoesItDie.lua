@@ -2382,6 +2382,23 @@ end
 -- ns.db is set on ADDON_LOADED.
 ns.DEFAULTS = DEFAULTS
 ns.lists = { waitModes = WAIT_MODES } -- Display.lua and Nameplates.lua add the look lists
+
+-- For the displays' "did any look setting change?" check, run on every refresh: nil when db's `keys` (and `extra`)
+-- still hold the values in `applied` (what the last call returned), else a new table of the current ones, to keep
+-- and pass next time. Allocates only on a change (issue #78: a tostring signature every pass made steady garbage).
+-- Tables (colors) compare by identity, as their tostring did.
+function ns.settingsChanged(applied, db, keys, extra)
+    if applied and applied.extra == extra then
+        local same = true
+        for _, key in ipairs(keys) do
+            if applied.values[key] ~= db[key] then same = false; break end
+        end
+        if same then return nil end
+    end
+    local values = {}
+    for _, key in ipairs(keys) do values[key] = db[key] end
+    return { values = values, extra = extra }
+end
 -- What Display.lua needs from the tracking above.
 ns.tracking = { housekeep = housekeep, targetRemainingDamage = targetRemainingDamage, unitKey = unitKey }
 
@@ -2519,6 +2536,8 @@ end)
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_TARGET_CHANGED")
+frame:RegisterEvent("PLAYER_FOCUS_CHANGED")     -- wakes the update loops (see idle)
+frame:RegisterEvent("PLAYER_REGEN_DISABLED")    -- wakes the update loops (see idle)
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")    -- custom target frames (Frames.lua) exist by then
 frame:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 frame:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")   -- every cast's target ([@focus], mouseover...) and
@@ -2647,14 +2666,104 @@ frame:SetScript("OnEvent", function(self, event, ...)
     end
 end)
 
-local sinceUpdate = 0
-frame:SetScript("OnUpdate", function(self, elapsed)
-    if db then ns.display.animate(elapsed) end
-    sinceUpdate = sinceUpdate + elapsed
-    if sinceUpdate < UPDATE_INTERVAL or not db then return end
-    sinceUpdate = 0
-    ns.refresh()
-end)
+-- Idle sleep (issue #78, measured by knockatnight: a third of all addon time while nothing was drawn). The update
+-- loops here and in Display, Nameplates, Focus and Execute (each registered with ns.addDriver) run 10 times a second.
+-- With nothing to show for IDLE_GRACE seconds (no combat, target, focus, DoTs, amplifiers, cast, channel, trap,
+-- combo check, party DoTs or options preview), their frames are hidden, which stops OnUpdate; hidden frames still
+-- get events, so the tracking goes on. An event that leaves something to show (idle.check after each event of the
+-- main and pet frames), the options preview, a party message or a /did command (6 s, the tests run 5) wakes them.
+-- While asleep, Execute's icon beside low-health plates isn't updated (it comes back with a target or combat).
+local IDLE_GRACE = 2
+local idle = { drivers = {}, asleep = false, busyAt = 0, awakeUntil = 0 }
+ns.idle = idle -- for the tests
+
+function ns.addDriver(driverFrame)
+    idle.drivers[#idle.drivers + 1] = driverFrame
+    if idle.asleep then driverFrame:Hide() end
+end
+
+-- Shows the loops again; `seconds` keeps them awake at least that long.
+function ns.wake(seconds)
+    local now = GetTime()
+    idle.busyAt = now
+    if seconds then idle.awakeUntil = math.max(idle.awakeUntil, now + seconds) end
+    if not idle.asleep then return end
+    idle.asleep = false
+    for _, driverFrame in ipairs(idle.drivers) do driverFrame:Show() end
+    trace("IDLE awake")
+end
+
+local function readableTrue(fn, ...)
+    local ok, value = pcall(fn, ...)
+    return ok and not isSecret(value) and value == true
+end
+
+-- Why the loops must keep running (a reason, for the log and /did party-style checks), or nil.
+function idle.somethingToShow(now)
+    if not db then return "loading" end
+    if ns.previewing then return "options preview" end
+    -- Each only while it can still matter: some are cleared lazily, and a stale one mustn't keep the loops up.
+    if castInProgress or comboCheck then return "a cast" end
+    if lastAmpCast and now - lastAmpCast.at < 2 then return "a cast" end
+    if armedTrap and now < armedTrap.expiresAt + armedTrap.interval + TICK_MATCH_WINDOW then return "a trap" end
+    if trapPreview and now < trapPreview.dot.expiresAt then return "a trap" end
+    if channel.dot and now < channel.dot.expiresAt then return "a channel" end
+    local pending, recent = channel.pending, channel.recent
+    if (pending and now - pending.at <= CHANNEL_MATCH_SECONDS) or (recent and now - recent.at <= CHANNEL_MATCH_SECONDS) then
+        return "a channel"
+    end
+    if readableTrue(UnitAffectingCombat, "player") then return "combat" end
+    if readableTrue(UnitExists, "target") then return "a target" end
+    if readableTrue(UnitExists, "focus") then return "a focus" end
+    for _, dots in pairs(dotsByTarget) do
+        if next(dots) then return "DoTs" end
+    end
+    for _, amps in pairs(ampsByTarget) do
+        for _, amp in pairs(amps) do
+            if amp.expiresAt > now then return "a damage bonus" end
+        end
+    end
+    local party = ns.party
+    if party ~= nil and party.remote ~= nil and next(party.remote) ~= nil then return "party DoTs" end
+end
+
+-- After an event: wake the loops when it left something to show.
+function idle.check()
+    if idle.asleep and idle.somethingToShow(GetTime()) then ns.wake() end
+end
+
+-- From the main loop, after a refresh: sleep once nothing has been there to show for IDLE_GRACE seconds.
+function idle.tick(now)
+    if idle.somethingToShow(now) then
+        idle.busyAt = now
+    elseif now - idle.busyAt >= IDLE_GRACE and now >= idle.awakeUntil then
+        idle.asleep = true
+        for _, driverFrame in ipairs(idle.drivers) do driverFrame:Hide() end
+        trace("IDLE asleep: nothing to show")
+    end
+end
+
+do
+    -- Its own frame, not the event frame: hiding it must not stop anything else.
+    local driver = CreateFrame("Frame")
+    local sinceUpdate = 0
+    driver:SetScript("OnUpdate", function(_, elapsed)
+        if db then ns.display.animate(elapsed) end
+        sinceUpdate = sinceUpdate + elapsed
+        if sinceUpdate < UPDATE_INTERVAL or not db then return end
+        sinceUpdate = 0
+        ns.refresh()
+        idle.tick(GetTime())
+    end)
+    ns.addDriver(driver)
+    for _, eventFrame in ipairs({ frame, petCastFrame }) do
+        local handler = eventFrame:GetScript("OnEvent")
+        eventFrame:SetScript("OnEvent", function(...)
+            handler(...)
+            idle.check()
+        end)
+    end
+end
 
 -- After combat: read this combat's per-spell totals from the damage meter and learn tick sizes from them. The
 -- totals can take a few seconds to show up and stop being secret, so it tries again for a while ("wait"). Every
@@ -2731,6 +2840,7 @@ end)
 SLASH_DOESITDIE1 = "/did"
 SLASH_DOESITDIE2 = "/doesitdie"
 SlashCmdList.DOESITDIE = function(msg)
+    ns.wake(6) -- tests (/did skull, exec, plates, procs test) run 5 s
     local cmd = strlower(strtrim(msg or ""))
     local procsArg = cmd:match("^procs%s*(.*)$")
     if procsArg and ns.procs then

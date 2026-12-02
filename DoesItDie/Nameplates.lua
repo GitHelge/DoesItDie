@@ -447,11 +447,9 @@ local STYLE_KEYS = {
 
 -- Pushes the look settings onto one plate's widgets when any of them changed since the last time.
 local function applyStyle(w, db)
-    local parts = {}
-    for i, key in ipairs(STYLE_KEYS) do parts[i] = tostring(db[key]) end
-    local signature = table.concat(parts, "|")
-    if signature == w.signature then return end
-    w.signature = signature
+    local applied = ns.settingsChanged(w.signature, db, STYLE_KEYS)
+    if not applied then return end
+    w.signature = applied
 
     local lists = ns.lists
     local style = ns.findById(lists.fills, db.plateFillTexture)
@@ -605,6 +603,31 @@ local function updatePreviewPlate(db)
     drawPlate(w, entries, total, 100, math.max(previewState.health, 0.01), db)
 end
 
+-- The nameplate tokens up now, from NAME_PLATE_UNIT_ADDED/REMOVED (seeded at load and on entering the world), so
+-- the refresh here and Execute.lua's walk only the plates there are instead of all 40 tokens 10 times a second
+-- (issue #78). Each is still checked with UnitExists before use.
+local visiblePlates = {}
+ns.visiblePlates = visiblePlates
+do
+    local function seed()
+        wipe(visiblePlates)
+        for i = 1, MAX_PLATES do
+            local unit = "nameplate" .. i
+            if UnitExists(unit) then visiblePlates[unit] = true end
+        end
+    end
+    seed()
+    local plateEvents = CreateFrame("Frame")
+    plateEvents:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+    plateEvents:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
+    plateEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
+    plateEvents:SetScript("OnEvent", function(_, event, unit)
+        if event == "PLAYER_ENTERING_WORLD" then return seed() end
+        if type(unit) ~= "string" or isSecret(unit) then return end
+        visiblePlates[unit] = (event == "NAME_PLATE_UNIT_ADDED") or nil
+    end)
+end
+
 local function refreshPlates()
     local db = ns.db
     wipe(seenHosts)
@@ -613,8 +636,7 @@ local function refreshPlates()
         updatePreviewPlate(db)
     end
     if db and db.nameplateMode ~= "off" and C_NamePlate and C_NamePlate.GetNamePlateForUnit then
-        for i = 1, MAX_PLATES do
-            local unit = "nameplate" .. i
+        for unit in pairs(visiblePlates) do
             if UnitExists(unit) then
                 local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
                 local forbidden = ok and plate and plate.IsForbidden and plate:IsForbidden()
@@ -667,6 +689,7 @@ driver:SetScript("OnUpdate", function(_, elapsed)
         ns.print("Nameplate display error (logged): " .. tostring(err))
     end
 end)
+ns.addDriver(driver) -- stops while there's nothing to show (DoesItDie.lua's idle)
 
 local function testBar(i)
     if not testBars[i] then

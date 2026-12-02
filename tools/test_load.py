@@ -191,7 +191,8 @@ end
 function H.update(elapsed)
     now = now + elapsed
     for _, f in ipairs(frames) do
-        if f.scripts.OnUpdate then f.scripts.OnUpdate(f, elapsed) end
+        -- A hidden frame's OnUpdate doesn't run (the idle sleep relies on it, issue #78).
+        if f.scripts.OnUpdate and f.shown ~= false then f.scripts.OnUpdate(f, elapsed) end
     end
 end
 -- The same in reverse order: WoW doesn't promise an order between frames' OnUpdate scripts.
@@ -199,7 +200,7 @@ function H.updateReversed(elapsed)
     now = now + elapsed
     for i = #frames, 1, -1 do
         local f = frames[i]
-        if f.scripts.OnUpdate then f.scripts.OnUpdate(f, elapsed) end
+        if f.scripts.OnUpdate and f.shown ~= false then f.scripts.OnUpdate(f, elapsed) end
     end
 end
 -- The clickable owner of a visible text (buttons with SetText, or a button whose child font string has it).
@@ -1392,6 +1393,7 @@ lua.execute("""
     targetGuid = nil
     issecretvalue = nil
 """)
+H.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")  # the plate comes back, as the client says
 
 
 # Other nameplate addons (Plater, ...): Blizzard's plate bar hidden, the addon's own frame on the plate with its bar
@@ -1790,6 +1792,57 @@ check("Marker tab has the procs row", lua.eval("""function(frames)
 end""")(G.frames), True)
 lua.execute("C_NamePlate.GetNamePlateForUnit = realGetNamePlate")
 G.targetGuid = None
+
+
+# Idle sleep (issue #78): with nothing to show, the update loops (main, nameplates, focus, execute) stop; an event
+# that leaves something to show, or a /did command, starts them again.
+def idle_lines(kind):
+    return sum(1 for line in G.DoesItDieDB.log.values() if ("IDLE " + kind) in line)
+
+
+def drivers_hidden():
+    return lua.eval("""function(drivers)
+        local hidden = 0
+        for _, f in ipairs(drivers) do
+            if f.shown == false then hidden = hidden + 1 end
+        end
+        return hidden
+    end""")(ns.idle.drivers)
+
+
+def let_everything_expire():
+    lua.execute("combat = false; targetGuid = nil; focusGuid = nil")
+    H.fire("PLAYER_TARGET_CHANGED")
+    if G.DoesItDieOptions and G.DoesItDieOptions.shown:
+        G.DoesItDieOptions.Hide(G.DoesItDieOptions)
+    for _ in range(400):
+        H.update(1.0)  # DoTs and amplifiers (5 min) run out
+
+
+asleep_before = idle_lines("asleep")
+step("nothing to show for a while", let_everything_expire)
+check("Idle: the loops went to sleep", idle_lines("asleep") > asleep_before, True)
+check("  their frames are hidden (main, nameplates, focus, execute)", drivers_hidden(), 4)
+step("still nothing", lambda: H.update(5))
+check("  asleep once, not every pass", idle_lines("asleep") - asleep_before, 1)
+awake_before = idle_lines("awake")
+step("a hostile target", lambda: (lua.execute('targetGuid = "Creature-0-1-2-3-3099-0000B2"'),
+                                  H.fire("PLAYER_TARGET_CHANGED"), H.update(0.2)))
+check("  woken by the target change", (idle_lines("awake") - awake_before, drivers_hidden()), (1, 0))
+step("target cleared, 3 s later", lambda: (lua.execute("targetGuid = nil"), H.fire("PLAYER_TARGET_CHANGED"),
+                                          [H.update(0.2) for _ in range(15)]))
+check("  asleep again", drivers_hidden(), 4)
+step("combat starts", lambda: (lua.execute("combat = true"), H.fire("PLAYER_REGEN_DISABLED"), H.update(0.2)))
+check("  woken by combat", drivers_hidden(), 0)
+step("combat ends, 3 s later", lambda: (lua.execute("combat = false"), H.fire("PLAYER_REGEN_ENABLED"),
+                                       [H.update(0.2) for _ in range(15)]))
+check("  asleep again", drivers_hidden(), 4)
+step("/did skull", lambda: (G.SlashCmdList.DOESITDIE("skull"), H.update(0.2)))
+check("  woken by the command", drivers_hidden(), 0)
+step("4 s later", lambda: [H.update(0.2) for _ in range(20)])
+check("  kept awake while the test runs", drivers_hidden(), 0)
+step("3 s more", lambda: [H.update(0.2) for _ in range(15)])
+check("  asleep after it", drivers_hidden(), 4)
 
 
 def lua_quote(text):

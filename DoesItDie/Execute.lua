@@ -464,7 +464,6 @@ end
 -- beside the plate's health bar (right by default; execPlatePosition and offsets; Nameplates.lua's findHealthBar), with max = that mob's health. Finishers only
 -- on the target's plate (found by frame, which works in dungeons where UnitIsUnit is secret): combo points are the
 -- target's. Execute's 20% rule can't be checked for other mobs; health <= the hit is far below 20% on most mobs.
-local MAX_PLATES = 40
 local PLATE_LEVEL_ABOVE, FALLBACK_LEVEL = 22, 200
 local plateIcons = {} -- host -> { window, bar, icon, healthBar, size, texture }
 local shownHosts = {}
@@ -543,9 +542,10 @@ local function updatePlate(unit, plate, targetPlate, testing)
     drawPlateIcon(host, healthBar, host ~= plate, addonBar, UnitHealth(unit), hit)
 end
 
+local spareHosts = {} -- the table shownHosts swaps with each pass (no new table per pass, issue #78)
 local function updatePlates()
     local previousHosts = shownHosts
-    shownHosts = {}
+    shownHosts = wipe(spareHosts)
     if db.execShow and db.execPlates and ability and ns.plateHealthBar then
         local preview = ns.platePreview and ns.platePreview()
         if preview then drawPlateIcon(preview.plate, preview.healthBar, false, false, 1, 1) end
@@ -553,8 +553,7 @@ local function updatePlates()
             local testing = testUntil and GetTime() < testUntil
             local okTarget, targetPlate = pcall(C_NamePlate.GetNamePlateForUnit, "target")
             if not okTarget then targetPlate = nil end
-            for i = 1, MAX_PLATES do
-                local unit = "nameplate" .. i
+            for unit in pairs(ns.visiblePlates or {}) do
                 if UnitExists(unit) then
                     local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
                     local forbidden = ok and plate and plate.IsForbidden and plate:IsForbidden()
@@ -566,6 +565,7 @@ local function updatePlates()
     for host in pairs(previousHosts) do
         if not shownHosts[host] then plateIcons[host].window:Hide() end
     end
+    spareHosts = previousHosts
 end
 
 local events = CreateFrame("Frame")
@@ -595,7 +595,10 @@ events:SetScript("OnEvent", function(self, event, ...)
 end)
 
 local sinceUpdate = 0
-events:SetScript("OnUpdate", function(self, elapsed)
+-- Its own frame, so the update can stop while there's nothing to show (DoesItDie.lua's idle) and the events go on.
+local driver = CreateFrame("Frame")
+ns.addDriver(driver)
+driver:SetScript("OnUpdate", function(self, elapsed)
     sinceUpdate = sinceUpdate + elapsed
     if sinceUpdate < UPDATE_INTERVAL then return end
     sinceUpdate = 0
