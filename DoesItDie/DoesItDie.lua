@@ -757,6 +757,10 @@ local lastBuilder    -- { key, points, at }: builder whose outcome isn't known y
 -- rest of its window, and only an IMMUNE can still remove its DoT.
 local lastDotCast    -- { key, name, dot, previous, at, landedAt, comboRead, builderRead, awarded }: DoT cast
                      -- whose outcome isn't known yet
+-- The pet's poison works like a melee attack (it can be dodged, parried or missed), so any avoid on its mob right after
+-- its cast is taken as its own. The pet's white swings miss too, so a poison that landed is sometimes dropped (errs
+-- low). Kept apart from lastDotCast so a player cast in the same instant keeps its own outcome.
+local lastPetCast    -- { key, name, dot, previous, at, pet = true }
 -- A finisher or builder DoT dropped for an avoid, until the combo points say whose avoid it was (removeAvoidedDot).
 local COMBO_CHECK_DELAY = 0.5
 local comboCheck  -- { cast, dot, replaced, action, school, at }
@@ -965,7 +969,7 @@ local function removeAvoidedDot(cast, action, school)
     local dots = dotsByTarget[cast.key]
     if not dots or dots[cast.name] ~= dot then return true end
     local spellSchool = type(school) == "number" and not isSecret(school) and school == dot.school
-    if dot.school ~= SCHOOL_MASKS.Physical and not spellSchool then
+    if dot.school ~= SCHOOL_MASKS.Physical and not spellSchool and not cast.pet then
         if MELEE_ONLY_AVOIDS[action] then
             trace(string.format("AVOID %s (school %s) right after %s: not the spell, ignored", action,
                 tostring(school), cast.name))
@@ -1084,6 +1088,10 @@ local function onAvoided(key, action, school)
         elseif removeAvoidedDot(lastDotCast, action, school) then
             lastDotCast = nil
         end
+    end
+    if lastPetCast and lastPetCast.key == key then
+        if now - lastPetCast.at <= OUTCOME_WINDOW then removeAvoidedDot(lastPetCast, action, school) end
+        lastPetCast = nil
     end
 end
 
@@ -2482,10 +2490,17 @@ local function onPetCast(spellID, ok, name, desc)
     dot.targetKey = key
     if previous then stackOnto(dot, previous, stacking.cap) end
     dotsByTarget[key][name] = dot
-    -- Pet casts don't go through the avoid path (avoidJustBefore/removeAvoidedDot): a dodged poison still adds a
-    -- stack, so the estimate errs high. A first application that never ticks is dropped after two missed ticks, but
-    -- a stack on a poison that already ticked keeps its ticksSeen (stackOnto), so that one stays until it expires.
+    -- A dodged, parried or missed poison adds no stack: an avoid on the mob just before or right after the cast puts
+    -- the earlier stacks back (removeAvoidedDot, see lastPetCast). Without this a dodged stack on a poison that had
+    -- already ticked stayed until it expired: stackOnto carries ticksSeen over, so missed ticks never dropped it.
     tallyCast(dot, parseDirectPart(desc))
+    lastPetCast = { key = key, name = name, dot = dot, previous = previous, at = now, pet = true }
+    local avoided = avoidJustBefore(key)
+    if avoided then
+        removeAvoidedDot(lastPetCast, avoided.action, avoided.school)
+        lastPetCast = nil
+        return
+    end
     dot.unsure = not db.ticks[spellID]
     if not previous or (previous.stacks or 1) < (dot.stacks or 1) then
         trace(string.format("PETDOT %s (id %d): stacks %d/%d", name, spellID, dot.stacks or 1, stacking.cap))

@@ -145,6 +145,7 @@ function api.reset(waitMode, estimateDuringCast)
     db.tickWeights, db.overThousandChecked, db.crits, db.countCrits = nil, nil, nil, nil
     db.waitFirstTick = waitMode or "off"
     lastBuilder, lastDotCast, lastAmpCast, lastOutcome, armedTrap, comboCheck, builderAtSend = nil, nil, nil, nil, nil, nil, nil
+    lastPetCast = nil
     trapPreview = nil
     for k in pairs(sentTargets) do sentTargets[k] = nil end
     db.estimateDuringCast = estimateDuringCast ~= false
@@ -1149,6 +1150,21 @@ check("  a refresh at the cap adds no stack", sim.petStacks(), 5)
 # The pet has a target but its key is unreadable (secret GUID, no plate): the cast is dropped, not put on another mob.
 sim.reset(); sim.petTargetUnreadable(); sim.petCast(25)
 check("Scorpid Poison with an unreadable pet target: dropped", sim.marker(), "0 dmg from 0 DoT(s)")
+# A dodged, parried or missed application adds no stack (issue #79): stackOnto carries ticksSeen over, so missed
+# ticks could never drop it, and it stayed until the poison expired.
+sim.reset(); sim.petTarget("mob"); sim.petCast(25); sim.advance(2); sim.hiddenHit(8); sim.advance(1)
+sim.petCast(25)
+check("Scorpid Poison: a ticked poison takes a second stack", sim.petStacks(), 2)
+sim.advance(0.1); sim.avoid("DODGE", 1)
+check("  dodged right after the cast: back to 1 stack", sim.petStacks(), 1)
+sim.petCast(25); sim.advance(0.05); sim.avoid("MISS", 8)
+check("  missed: still 1 stack", sim.petStacks(), 1)
+sim.advance(0.1); sim.avoid("PARRY", 1); sim.petCast(25)
+check("  parried just before the cast event: still 1 stack", sim.petStacks(), 1)
+sim.advance(1); sim.petCast(25); sim.advance(0.5); sim.avoid("DODGE", 1)
+check("  a dodge after the outcome window is the pet's swing: 2 stacks", sim.petStacks(), 2)
+sim.reset(); sim.petTarget("mob"); sim.petCast(25); sim.advance(0.1); sim.avoid("DODGE", 1)
+check("  a dodged first application: dropped", sim.marker(), "0 dmg from 0 DoT(s)")
 
 # Channels: the cast's DoT takes the channel's real start and end (UnitChannelInfo), pushback moves the end, a stop
 # ends it.
