@@ -102,6 +102,8 @@ local SPELLS = {
     [27] = { "Mind Flay", "Assault the target's mind with Shadow energy, causing 390 Shadow damage over 3 sec and slowing their movement speed by 50%." },
     [28] = { "Arcane Missiles", "Launches Arcane Missiles at the enemy, causing 209 Arcane damage each second for 5 sec." },
     [29] = { "Drain Soul", "Drains the soul of the target, causing 420 Shadow damage over 15 sec." },
+    -- Forever's Wrack since a hotfix (foreverchanges.pro, 2026-12-02): the duration comes first.
+    [43] = { "Wrack", "Tears the target apart from within for 6 sec, inflicting 60 Shadow damage every 1 sec. While channeling, your Siphon Life, Corruption, and Bane of Agony effects on the target deal their periodic damage 100% faster." },
     [31] = { "Nature's Grasp", "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots (Rank 2). Castable while shapeshifted. Lasts 45 sec." },
     [32] = { "Nature's Grasp", "The next 1 melee attacks that strike the caster will afflict the attacker with Entangling Roots (Rank 9). Lasts 45 sec." },
     [1062] = { "Entangling Roots", "Roots the target in place and causes 45 Nature damage over 15 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
@@ -1203,6 +1205,32 @@ check("Mind Flay clipped and recast (stop, start, cast): the new one's 390", sim
 sim.reset(); sim.learn(27, 130); sim.cast(27); sim.channelStart(27, 3.0)
 sim.advance(1.5); sim.cast(27); sim.channelStart(27, 3.0); sim.lateChannelStop()
 check("  old channel's stop arriving after the new start: ignored", sim.marker(), "390 dmg from 1 DoT(s)")
+
+# A different channel started before the previous one's stop arrived (issue #80): Drain Life right after Drain Soul.
+sim.reset(); sim.learn(29, 84); sim.learn(26, 51); sim.cast(29); sim.channelStart(29, 15.0)
+sim.advance(3.0); sim.hit(84, 32); sim.advance(0.5)
+sim.cast(26); sim.channelStart(26, 5.0); sim.lateChannelStop()
+check("Drain Soul replaced by Drain Life, its stop late: only Drain Life's 255 left", sim.marker(), "255 dmg from 2 DoT(s)")
+check("  log says so", "CHANNEL Drain Soul replaced by Drain Life" in sim.log(), True)
+sim.reset(); sim.learn(29, 84); sim.learn(26, 51); sim.cast(29); sim.channelStart(29, 15.0)
+sim.advance(3.0); sim.hit(84, 32); sim.advance(0.5)
+sim.send(26); sim.channelStart(26, 5.0); sim.succeed(26, "cast-z"); sim.lateChannelStop()
+check("  same with CHANNEL_START before the cast event", sim.marker(), "255 dmg from 2 DoT(s)")
+
+# Wrack (issue #80): its new tooltip reads as a 6s channel, and it speeds up Corruption, Siphon Life and Bane of Agony
+# on its mob, so the damage meter has more of their ticks than were counted: no meter learning in that combat.
+sim.reset(); sim.cast(43); sim.channelStart(43, 6.0)
+check("Wrack: 6 ticks of 60", sim.marker(), "360 dmg from 1 DoT(s)")
+sim.reset(); sim.cast(1); hidden_ticks(2, 3, 32); sim.advance(0.5); sim.cast(43); sim.channelStart(43, 6.0)
+check("Wrack on Corruption's mob: Corruption not learned from the meter", (sim.meter(1, 20), sim.learned(1)), (0, None))
+check("  log says why", "WRACK speeds up Corruption on mob" in sim.log(), True)
+sim.reset(); sim.cast(1); hidden_ticks(2, 3, 32); sim.advance(0.5); sim.target("other"); sim.cast(43)
+sim.channelStart(43, 6.0); sim.target("mob")
+check("  Wrack on another mob: Corruption still learns", (sim.meter(1, 20), sim.learned(1)), (1, 10))
+sim.reset(); sim.cast(43); sim.channelStart(43, 6.0); sim.advance(1.0); sim.cast(1)
+check("  Corruption cast while Wrack is on its mob: marked too", "WRACK speeds up Corruption on mob" in sim.log(), True)
+sim.reset(); sim.cast(1); hidden_ticks(4, 3, 32)
+check("  no Wrack: Corruption learns as before", (sim.meter(1, 40), sim.learned(1)), (1, 10))
 
 # Arcane Missiles: each missile lands ~0.4s after its tick; the end moves with them.
 sim.reset(); sim.learn(28, 209); sim.cast(28); sim.channelStart(28, 5.0)
