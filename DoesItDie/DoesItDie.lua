@@ -142,6 +142,8 @@ local DAMAGE_AMPLIFIERS = {
     ["Curse of Tongues"] = { bonus = 0, duration = 30, slot = "Curse", class = "WARLOCK", school = 32 },
     ["Curse of Exhaustion"] = { bonus = 0, duration = 12, slot = "Curse", class = "WARLOCK", school = 32 },
 }
+-- An amplifier on a mob with none of our DoTs that hasn't been watched this long is let go early (see housekeep).
+local AMP_UNSEEN_SECONDS = 30
 
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
@@ -523,11 +525,22 @@ local function ampFactor(dot, when)
     if not amps then return 1 end
     local factor = 1
     for _, amp in pairs(amps) do
-        if when <= amp.expiresAt and ampCovers(amp, dot) then
+        if not amp.forgotten and when <= amp.expiresAt and ampCovers(amp, dot) then
             factor = factor * amp.factor
         end
     end
     return factor
+end
+
+-- Whether a bonus we let go early (amp.forgotten, see housekeep) may still be on this DoT's mob: the estimate leaves
+-- it out (errs low), but a tick there may hold it, so nothing is learned from that mob until it would have expired.
+local function ampDoubtful(dot)
+    local amps = dot.targetKey and dot.name and ampsByTarget[dot.targetKey]
+    if not amps then return false end
+    for _, amp in pairs(amps) do
+        if amp.forgotten and amp.factor ~= 1 and ampCovers(amp, dot) then return true end
+    end
+    return false
 end
 
 local function tickMultiplier(dot, number, when)
@@ -651,11 +664,13 @@ local function tallyCast(dot, direct)
     else
         dot.directPart = direct
     end
+    if ampDoubtful(dot) then t.ampDoubt = true end
 end
 
 -- isCrit nil: the tick's crit flag wasn't readable (learnFromMeter then expects the spell's usual crit rate).
 local function tallyHiddenTick(dot, factor, isCrit)
     local t = tallyFor(dot)
+    if t and ampDoubtful(dot) then t.ampDoubt = true end
     if t then
         t.factors = t.factors + factor
         t.ticks = t.ticks + 1
@@ -1567,6 +1582,11 @@ local function referenceTickSize(dot)
 end
 
 local function saveLearnedTick(dot)
+    if ampDoubtful(dot) then
+        local t = tallyFor(dot)
+        if t then t.ampDoubt = true end
+        return
+    end
     if dot.tickKey and dot.normalTicks > 0 then
         db.ticks[dot.tickKey] = math.floor(dot.tickSum / dot.normalTicks * 10 + 0.5) / 10
         combatReadable[dot.tickKey] = true -- the meter's total then holds ticks the tally didn't count
@@ -1667,7 +1687,11 @@ local function recordTick(dot, amount, isCrit, index, now)
     dot.lastTickAmount, dot.lastTickShape, dot.lastTickCrit = amount, factor, isCrit
     dot.offBeatCandidate = nil
     CRIT.note(dot, isCrit)
-    if not isCrit and amount > 0 then
+    -- On a mob that may still hold a bonus we let go (ampDoubtful), the tick's size can't be trusted: it keeps the
+    -- rhythm but feeds neither this DoT's average nor the store (saveLearnedTick notes the doubt for the meter).
+    if ampDoubtful(dot) then
+        saveLearnedTick(dot)
+    elseif not isCrit and amount > 0 then
         dot.tickSum = dot.tickSum + amount / factor
         dot.normalTicks = dot.normalTicks + 1
         saveLearnedTick(dot)
@@ -1937,6 +1961,7 @@ local function meterSkipReason(key, t, counted, totals, keysPerSpell)
     end
     if counted.readable[key] then return "a readable tick already taught it" end
     if t.unclear then return "its upfront hit can't be told apart in this client's language" end
+    if t.ampDoubt then return "a damage bonus let go early may still be on its mob" end
     -- Ticks of a DoT cast before this combat (Feign Death, an evade) or by a trap: the casts that fed the meter
     -- aren't in this tally, so nothing can say whether every tick was seen.
     if #t.dots == 0 then return "not cast this combat" end
@@ -2174,10 +2199,30 @@ local function housekeep(now)
         if next(dots) == nil then dotsByTarget[key] = nil end
     end
     for key, amps in pairs(ampsByTarget) do
+        -- A mob we've left lets its debuffs go early: no DoTs of ours on it and not watched for AMP_UNSEEN_SECONDS.
+        -- It may have evaded (and lost the Curse) while we were away, and the bonus would still widen the marker when
+        -- we came back. A forgotten debuff stays listed until it would have expired: the estimate leaves it out (a
+        -- mob that's still cursed only loses the bonus until the next cast; errs low), and nothing is learned on that
+        -- mob meanwhile, since its ticks may still hold the bonus (ampDoubtful). Only mobs without our DoTs are
+        -- checked, at most once a second each (isObservable walks the nameplates).
+        local idle = dotsByTarget[key] == nil
         for slot, amp in pairs(amps) do
             if now > amp.expiresAt + TICK_MATCH_WINDOW then
                 amps[slot] = nil
                 trace("EXPIRE " .. amp.name)
+            elseif amp.forgotten then
+                -- Kept only to keep learning off on that mob (see above).
+            elseif not idle then
+                amp.seenAt = now
+            elseif not amp.checkedAt or now - amp.checkedAt >= 1 then
+                amp.checkedAt = now
+                if isObservable(key) then
+                    amp.seenAt = now
+                elseif now - (amp.seenAt or amp.appliedAt) > AMP_UNSEEN_SECONDS then
+                    amp.forgotten = true
+                    trace(string.format("FORGET %s: no DoTs on its mob and not seen for %ds", amp.name,
+                        AMP_UNSEEN_SECONDS))
+                end
             end
         end
         if next(amps) == nil then ampsByTarget[key] = nil end

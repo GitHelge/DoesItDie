@@ -208,6 +208,16 @@ Consequences for the design:
    (Immolate under the Curse). Not verified in game: the other ranks, and that a resisted Curse reports a RESIST
    through `UNIT_COMBAT`. Not covered: another warlock's Curse, party members' shared DoTs (their own estimate) and
    Shadowburn's execute estimate (kept low on purpose).
+   A mob we've left lets its amplifiers go early (PR #77 review): once it has none of our DoTs and hasn't been
+   watched (`isObservable`: target, focus or a nameplate) for `AMP_UNSEEN_SECONDS` (30 s), its entries in
+   `ampsByTarget` are marked `forgotten` (`FORGET` in the log). The Curse lasts 5 min, and a mob that evaded while we
+   were away has lost it, yet the bonus would still widen the marker when we came back. A forgotten amplifier no
+   longer counts in the estimate (`ampFactor`; a mob that's still cursed only loses the bonus until the next cast,
+   errs low), but it stays listed until it would have expired: its mob may still be cursed, so its ticks may hold the
+   bonus, and nothing is learned there meanwhile (`ampDoubtful`: `saveLearnedTick` skips, and the tally's `ampDoubt`
+   makes `meterSkipReason` skip). Only mobs without our DoTs are checked, at most once a second each (`isObservable`
+   walks the nameplates; issue #78 is about idle CPU). Not caught: a mob that evades while still in sight; mouseover
+   and soft-target aren't in `isObservable` (such a mob with plates off is let go 30 s after its DoTs end, errs low).
    **Crits** are left out of the estimate by default (no kill called early): readable crit ticks never feed sizes,
    and `learnFromMeter` takes the combat's crit ticks out of the meter total (each counts as its multiplier's worth
    of normal ticks: spells 1.5x, Physical 2x, unverified for DoT ticks on Forever; ticks whose flag was unreadable

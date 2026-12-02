@@ -1421,6 +1421,58 @@ sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); si
 at(3.0); sim.hit(27, 32)
 check("Readable Corruption tick under the Curse (27) learns the uncursed size (25)", sim.learned(1), 25)
 
+# PR #77 review (knockatnight): the Curse lasts 5 min, so a mob we've left kept it in memory all that time. If it
+# evaded meanwhile (and lost the Curse), the bonus still widened the marker when we came back. Now a mob with none
+# of our DoTs that isn't watched (target, focus, a nameplate) for 30s lets its amplifiers go.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(1); sim.cast(36)
+at(1.0); sim.target("other")
+at(12.0); at(12.5)  # Corruption ran out at 12s
+at(40.0)
+check("Cursed mob left behind, 27.5s after its last DoT: Curse kept", "FORGET" in sim.log(), False)
+at(43.0)
+check("  30s on: let go", "FORGET Curse of the Elements: no DoTs on its mob and not seen for 30s" in sim.log(), True)
+sim.target("mob"); sim.cast(1)
+check("  back on that mob: Corruption without the bonus (100)", sim.marker(), "100 dmg from 1 DoT(s)")
+# The mob may still be cursed in game, so its ticks may hold the bonus: nothing is learned there until the Curse
+# would have run out (code review: a cursed tick of 27 was learned as 27 instead of 25).
+at(46.0); sim.hit(27, 32)
+check("  a readable tick of 27 there isn't learned (stays 25)", sim.learned(1), 25)
+sim.cast(36)
+check("  nor taken into this Corruption's own size: recursed, 3 x 25 x 1.08 (81, not 87)", sim.marker(),
+      "81 dmg from 1 DoT(s)")
+at(49.0); sim.hit(27, 32)
+check("  under the Curse known again, 27 is learned as 25", sim.learned(1), 25)
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 20); sim.cast(1); sim.cast(36)
+at(1.0); sim.target("other"); at(12.0); at(12.5); at(43.0); sim.target("mob"); sim.endCombat(); sim.cast(1)
+for t in (46.0, 49.0, 52.0, 55.0):
+    at(t); sim.hiddenHit(32)
+check("  nor the meter's total for hidden ticks there (4 cursed ticks of 21.6)", (sim.meter(1, 86.4), sim.learned(1)),
+      (0, 20))
+check("  logged", "LEARN Corruption skipped: a damage bonus let go early may still be on its mob" in sim.log(), True)
+
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(36)
+at(60.0)
+check("Cursed mob still targeted, no DoTs for a minute: Curse kept", "FORGET" in sim.log(), False)
+sim.cast(1)
+check("  Corruption then gets the bonus (108)", sim.marker(), "108 dmg from 1 DoT(s)")
+
+# Out of sight for 39s, but Bane of Agony (recast through the mouseover at 20s) still on it.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(6, 3); sim.cast(6); sim.cast(36)
+at(1.0); sim.target("other"); at(20.0)
+sim.plate("mouseover", "mob"); g = sim.send(6, None, "mob"); sim.succeed(6, g); sim.plate("mouseover", None)
+at(40.0)
+check("Cursed mob out of sight but our Bane of Agony still on it: Curse kept", "FORGET" in sim.log(), False)
+
+# Only a forgotten bonus stops learning, and only for the DoTs it covers.
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(1, 25); sim.cast(37)
+at(1.0); sim.target("other"); at(31.5); sim.target("mob"); sim.cast(1); at(34.5); sim.hit(26, 32)
+check("A forgotten Curse of Weakness (no bonus) doesn't stop learning: 26", ("FORGET" in sim.log(), sim.learned(1)),
+      (True, 26))
+sim.reset(); base = sim.time(); sim.playerClass("WARLOCK"); sim.learn(5, 15); sim.cast(36)
+at(1.0); sim.target("other"); at(31.5); sim.target("mob"); sim.cast(5); at(34.5); sim.hit(16, 1)
+check("A forgotten Curse of the Elements doesn't stop learning a Physical DoT (Rend): 16",
+      ("FORGET" in sim.log(), sim.learned(5)), (True, 16))
+
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:
     print("\nlog of last scenario:\n" + sim.log())
