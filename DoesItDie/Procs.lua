@@ -60,7 +60,7 @@ for _, spec in pairs(TEST_SPECS) do spec.castIDs, spec.test = spec.ids, true end
 
 local procs = {}
 ns.procs = procs
-local active = {} -- the specs drawn right now (your class, a known rank, a readable size), in drawing order
+local active = {} -- the specs drawn right now (your class, a known rank), in drawing order
 local testing = false
 local hosts = {} -- [health bar] = host; host: { kind, bar, parent, container, offset, slots, unit, enabled }
 local signature -- of `active`: hosts are made again when it changes
@@ -388,7 +388,8 @@ local function apiReady()
     return Enum ~= nil and Enum.StatusBarTimerDirection ~= nil
 end
 
--- Which specs to draw: the option on, the API there, your class, a known rank and a readable size.
+-- Which specs to draw: the option on, the API there, your class and a known rank. The size is read afterwards
+-- (refreshSizes); until it's readable the spec draws as 0.
 local apiMissingLogged = false
 local function chooseSpecs()
     wipe(active)

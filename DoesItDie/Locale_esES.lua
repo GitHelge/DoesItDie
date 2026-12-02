@@ -1,6 +1,6 @@
 -- DoesItDie: Spanish (esES) spell descriptions and names. Registers itself with Locale.lua.
--- Ported from PR #6 (13Karl). The Spanish patterns only see descriptions the English, German and French ones
--- didn't read, and can't match their text (they need "durante N s", "daño", "Remate", "Otorga").
+-- Ported from PR #6 (13Karl). The Spanish patterns only see descriptions the English and German ones didn't
+-- read (languages run in .toc order), and can't match their text (they need "durante N s", "daño", "Remate", "Otorga").
 --
 -- Names and wording checked against Wowhead Forever's Spanish pages (wowhead.com/forever/es); not verified on a
 -- Spanish client yet. How it differs from English:

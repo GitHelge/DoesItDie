@@ -100,7 +100,7 @@ local function parseDot(desc, comboPoints)
     if total and duration and duration > 0 then return total, school, duration end
 
     -- A drain stated as a rate: "Transfere 11 pontos de vida do alvo para o lançador a cada 3 s. Dura 30 s." (Siphon
-    -- Life; its school comes from SCHOOL_BY_NAME). Drain Life reads the same way but is ignored by name.
+    -- Life; its school comes from SCHOOL_BY_NAME). Drain Life reads the same way and is tracked (a channel).
     local amount, every = desc:match("Transfere (%d+) pontos de vida.-a cada (%d+%.?%d*) s")
     local lasts = desc:match("Dura (%d+%.?%d*) s")
     if amount and every and lasts then

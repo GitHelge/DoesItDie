@@ -4,8 +4,8 @@
 --
 -- Widgets are created per Blizzard nameplate frame (which WoW recycles between mobs) and parented to it, so
 -- they move, scale and hide with the plate. With EllesmereUI's nameplates they go on its own plate frame instead,
--- and with Platynator's they anchor to its health bar (see findHealthBar). They're lighter than the target marker: fill, per-DoT segments and a thin outline in the
--- Marker tab's style; no glow, shine, spark or animation.
+-- and with Platynator's they anchor to its health bar (see findHealthBar). They're lighter than the target marker: fill, per-DoT segments and an outline in the
+-- Nameplates tab's own style (plate* settings); no glow, shine, spark or animation.
 --
 -- Also the probe (/did plates): what the addon can reach on nameplates, logged, with a test bar on each.
 
@@ -16,7 +16,7 @@ local MAX_PLATES = 40
 local UPDATE_INTERVAL = 0.1
 local MAX_SEGMENTS = 4
 local OUTLINE_THICKNESS = 1
-local ICON_BAR_LENGTH = 10000 -- see the kill icon notes in DoesItDie.lua
+local ICON_BAR_LENGTH = 10000 -- see the kill icon notes in Display.lua
 local FALLBACK_LEVEL = 200    -- frame level when the plate's own level can't be read
 local TEST_SECONDS = 8
 local TEST_BAR_WIDTH, TEST_BAR_HEIGHT = 90, 6
@@ -361,7 +361,8 @@ local function invisibleBar(parent)
 end
 
 -- Anchors the widgets to a health bar and layers them above it. Its level/strata can be secret in Forever;
--- then use a fixed level. matchStrata: a plate addon's bar (EllesmereUI, Platynator), drawn in a strata of its
+-- then use a fixed level. matchStrata: a bar that isn't Blizzard's own (a custom path, EllesmereUI, Platynator,
+-- Threat Plates, the automatic search; always for Focus.lua), possibly drawn in a strata of its
 -- own (EllesmereUI flattens its plate's children into one render layer; frames that set a strata are drawn
 -- apart from it, ordered by level; Platynator's bars are MEDIUM, above the plate's WORLD). Set before the
 -- levels: a strata change resets them.
@@ -391,7 +392,8 @@ end
 local function createWidgets(host, healthBar, pooledHost, matchStrata)
     local w = { host = host }
 
-    -- Marker: filled from the bar's left edge to the remaining DoT damage, on the mob's (secret) health scale.
+    -- Marker: filled from the bar's left edge (or the right, plate/focusFillDirection) to the remaining DoT damage,
+    -- on the mob's (secret) health scale. Hosts are plates, the focus bar and the previews' mocks.
     w.marker = invisibleBar(host)
     w.span = w.marker:GetStatusBarTexture()
     w.fill = w.marker:CreateTexture(nil, "ARTWORK")

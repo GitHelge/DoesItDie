@@ -14,8 +14,8 @@
 --    Ferocious Bite the same with energy.
 --  * Finishers take the row of their per-point table for the current combo points (ns.currentComboPoints: read,
 --    else DoesItDie.lua's count; unknown = 1 point). Extra points from crits (Primal Fury, Seal Fate) aren't
---    counted, so it errs low. Learning only takes casts whose points were read, not counted: an undercount
---    would learn a ratio that's too high.
+--    counted, so it errs low. A combat isn't learned from for a finisher when any of its casts there had
+--    counted points, not read ones: an undercount would learn a ratio that's too high.
 -- C_Spell.IsSpellUsable, when readable, hides it while the ability can't be cast (Execute and Hammer of Wrath
 -- above 20%, not enough rage). Unverified in-game.
 
@@ -461,7 +461,7 @@ end
 ---------------------------------------------------------------------------
 
 -- Per plate host (Blizzard's plate, or EllesmereUI's pooled frame): the same clipped window, long bar and icon,
--- right of the plate's health bar (Nameplates.lua's findHealthBar), with max = that mob's health. Finishers only
+-- beside the plate's health bar (right by default; execPlatePosition and offsets; Nameplates.lua's findHealthBar), with max = that mob's health. Finishers only
 -- on the target's plate (found by frame, which works in dungeons where UnitIsUnit is secret): combo points are the
 -- target's. Execute's 20% rule can't be checked for other mobs; health <= the hit is far below 20% on most mobs.
 local MAX_PLATES = 40
