@@ -1689,6 +1689,10 @@ check("  my Corruption goes out to the party", len(own_msgs) >= 1, True)
 decoded = ns.party.decode(own_msgs[-1]) if own_msgs else (None, None)
 check("  ...and decodes: Corruption, Shadow, 4 ticks of 3 s", decoded[0] == "M" and [
     (d.spellID, d.school, d.ticksLeft, d.interval) for d in decoded[1].dots.values()], [(172, 32, 4, 3)])
+check("  my target went out too", any(("PARTY send T;1;" + G.targetGuid) in str(line)
+                                     for line in G.DoesItDieDB.log.values()), True)
+step("/did party", lambda: G.SlashCmdList.DOESITDIE("party"))
+check("  ...says it's sending", any("Sending: yes" in (line or "") for line in ns.party.statusLines().values()), True)
 G.DoesItDieDB.partyDots = False
 step("option off again", lambda: H.update(0.3))
 check("  option off: no party DoTs in the list (only my own)",
