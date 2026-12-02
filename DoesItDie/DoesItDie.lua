@@ -142,13 +142,21 @@ local DAMAGE_AMPLIFIERS = {
     ["Curse of Tongues"] = { bonus = 0, duration = 30, slot = "Curse", class = "WARLOCK", school = 32 },
     ["Curse of Exhaustion"] = { bonus = 0, duration = 12, slot = "Curse", class = "WARLOCK", school = 32 },
 }
+-- Wrack (Forever warlock talent, a channel; issue #80): "While channeling, your Siphon Life, Corruption, and Bane of
+-- Agony effects on the target deal their periodic damage 100% faster". Seen in-game (zDju): each of their ticks
+-- landing during the channel schedules the next one half an interval later, the ones already scheduled stay put and
+-- the duration doesn't change, so they tick more often. Those extra ticks aren't counted (they match no DoT), so the
+-- marker runs a little low during Wrack, but the damage meter has them: a combat where Wrack was channeled on their
+-- mob doesn't teach them a size (meterSkipReason), or they'd learn high and call kills early.
+local WRACK = { ["Wrack"] = true }
+local WRACK_SPEEDS = { ["Siphon Life"] = true, ["Corruption"] = true, ["Bane of Agony"] = true }
 -- An amplifier on a mob with none of our DoTs that hasn't been watched this long is let go early (see housekeep).
 local AMP_UNSEEN_SECONDS = 30
 
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
-    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS }
+    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS, WRACK, WRACK_SPEEDS }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -391,6 +399,7 @@ end
 --   "... 10 Nature damage over 15 sec."  Takes the last such clause, so Immolate's
 --       "11 Fire damage and then an additional 20 Fire damage over 15 sec" yields the periodic part.
 --   "Transfers 15 health from the target to the caster every 3 sec. Lasts 30 sec."  (Siphon Life)
+--   "... for 6 sec, inflicting 60 Shadow damage every 1 sec."  (Wrack, a channel)
 -- comboPoints is only used for finishers. (Rake/Garrote merely award a combo point, so finishers are
 -- recognised by "Finishing move", not "combo point".)
 local function parseDot(desc, comboPoints)
@@ -421,7 +430,8 @@ local function parseDot(desc, comboPoints)
         amount, every = desc:match("(%d+) health.-every (%d+%.?%d*) sec")
         words = ""
     end
-    local lasts = desc:match("[Ll]asts (%d+%.?%d*) sec")
+    -- Wrack (Forever, since a hotfix) names its duration first: "for 6 sec, inflicting 60 Shadow damage every 1 sec".
+    local lasts = desc:match("[Ll]asts (%d+%.?%d*) sec") or desc:match("for (%d+%.?%d*) sec,? inflicting")
     if amount and every and lasts then
         every, lasts = tonumber(every), tonumber(lasts)
         if every > 0 and lasts > 0 then
@@ -679,6 +689,31 @@ local function tallyHiddenTick(dot, factor, isCrit)
             t.crits = t.crits + 1
         elseif isCrit == nil then
             t.unknownFactors = t.unknownFactors + factor
+        end
+    end
+end
+
+-- Wrack on a mob (WRACK): the DoTs it speeds up there tick more often than counted, so this combat's meter total
+-- for them can't be split into ticks. Called for the Wrack cast (marks every such DoT already on the mob) and for
+-- each such DoT cast while Wrack is still on its mob.
+local function wrackDoubt(dot, key, now)
+    local dots = dotsByTarget[key]
+    if not dots then return end
+    local function mark(sped)
+        local t = tallyFor(sped)
+        if t and not t.wrackDoubt then
+            t.wrackDoubt = true
+            trace(string.format("WRACK speeds up %s on %s: not learned from the meter this combat", tostring(sped.name),
+                tostring(key)))
+        end
+    end
+    if WRACK[dot.name] then
+        for name, other in pairs(dots) do
+            if WRACK_SPEEDS[name] and other.expiresAt > now then mark(other) end
+        end
+    elseif WRACK_SPEEDS[dot.name] then
+        for name, other in pairs(dots) do
+            if WRACK[name] and other.expiresAt > now and not other.avoided then mark(dot) end
         end
     end
 end
@@ -1239,6 +1274,19 @@ end
 -- The cast's DoT is a channel: take its real timing (when UnitChannelInfo can be read) and follow its events.
 function channel.begin(dot, startAt, endAt)
     dot.channel = true
+    -- A different channel started before the previous one's stop arrived (Drain Life right after Drain Soul): that
+    -- stop will be ignored (onStop: still channeling), so the previous one ends here. A recast of the same spell on
+    -- the same mob replaced its DoT already, so ending it changes nothing.
+    local previous = channel.dot
+    if previous and previous ~= dot then
+        local now = GetTime()
+        local previousEnd = previous.channelEndAt or (previous.expiresAt - (previous.channelShift or 0))
+        if now < previousEnd - CHANNEL_END_SLACK then
+            channel.setEnd(previous, now)
+            trace(string.format("CHANNEL %s replaced by %s %.2fs early, %d tick(s) still landing",
+                tostring(previous.name), tostring(dot.name), previousEnd - now, channel.ticksLeft(previous)))
+        end
+    end
     channel.dot = dot
     if not startAt or dot.ticksSeen > 0 then
         trace("CHANNEL " .. tostring(dot.name) .. " started (timing unreadable: the tooltip's is kept)")
@@ -1457,6 +1505,7 @@ local function onPlayerCast(spellID, castGUID)
         comboRead = isFinisher and comboSource == "read" and comboPoints or nil,
         builderRead = awarded and pointsBefore or nil, awarded = awarded }
     tallyCast(dot, isFinisher and 0 or parseDirectPart(desc)) -- a finisher's point table is no upfront hit
+    wrackDoubt(dot, key, now)
     local learned = tickKey and db.ticks[tickKey]
     -- The starting estimate is shaky without a learned tick size (description numbers leave out spell power
     -- and attack power) or, for finishers, without knowing the combo points.
@@ -1962,6 +2011,7 @@ local function meterSkipReason(key, t, counted, totals, keysPerSpell)
     if counted.readable[key] then return "a readable tick already taught it" end
     if t.unclear then return "its upfront hit can't be told apart in this client's language" end
     if t.ampDoubt then return "a damage bonus let go early may still be on its mob" end
+    if t.wrackDoubt then return "Wrack sped up its ticks, so the meter has more of them than were counted" end
     -- Ticks of a DoT cast before this combat (Feign Death, an evade) or by a trap: the casts that fed the meter
     -- aren't in this tally, so nothing can say whether every tick was seen.
     if #t.dots == 0 then return "not cast this combat" end

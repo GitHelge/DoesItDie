@@ -109,7 +109,8 @@ Consequences for the design:
    the real length (haste shortens the interval). UPDATE is pushback: the end moves earlier, the ticks keep their
    rhythm and those past the new end stop counting. STOP before the end (moving, interrupt, cancel) ends it there;
    a STOP while `UnitChannelInfo` still reports a channel belongs to the channel the current one replaced (Mind Flay
-   recast) and is ignored. START and SUCCEEDED may come in either order (each waits 1 s for the other). Expiry is the
+   recast) and is ignored; so a different channel's START (Drain Life right after Drain Soul) ends the previous one
+   itself (`channel.begin`, issue #80). START and SUCCEEDED may come in either order (each waits 1 s for the other). Expiry is the
    channel's end plus how late its ticks land (`channelShift`, from `anchorTick`), so Arcane Missiles' missiles in
    flight still count (`PROJECTILE_DOTS` gives its first tick the travel allowance). Remaining ticks are counted
    without rounding up (`channel.ticksLeft`). Tick rhythm: Drain Life and Arcane Missiles state it, Mind Flay 1 s
@@ -117,6 +118,14 @@ Consequences for the design:
    (its rhythm is unknown). Arcane Missiles' "damage each second for N sec" is read in English and Russian only.
    Unverified in-game: the channel events, `UnitChannelInfo` being readable, the event order and Forever's pushback.
    `CHANNEL` log lines show each step.
+   **Wrack** (Forever warlock talent, issue #80) is a channel too; its hotfixed tooltip names the duration first
+   ("for 6 sec, inflicting 60 Shadow damage every 1 sec", read by `parseDot`). While channeled it makes Corruption,
+   Bane of Agony and Siphon Life on its mob tick twice as often (`WRACK_SPEEDS`; seen in-game by zDju: each tick
+   during the channel schedules the next half an interval later, the end doesn't move). Those extra ticks aren't
+   counted, so the marker runs a little low during Wrack, and a combat where Wrack was on their mob doesn't teach them
+   a size from the meter (`wrackDoubt`, `meterSkipReason`; `WRACK` in the log): the meter has the extra ticks and they
+   learned high. English names only (Wrack has no Classic ID for `L.SPELL_IDS`). Wrack's own ticks can be confused
+   with the sped-up ones (same school, hidden amounts), so its learned size may err a little.
 2. **Combo points** are secret, so they're **counted** from builders ("Awards N combo point"), with dodges and
    misses taken back and resets on finishers and target changes (which also clear the cached reading). When the
    APIs give no number, Blizzard's combo point display is read (`displayedComboPoints`, PR #14; unverified
