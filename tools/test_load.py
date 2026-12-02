@@ -915,6 +915,9 @@ custom_bar = G.MyTargetFrame.Health
 check("frame path of an unnamed child found by its key", ns.framePath(custom_bar), "MyTargetFrame.Health")
 check("  and resolves back to it", same(ns.resolveFramePath("MyTargetFrame.Health"), custom_bar), True)
 check("  a missing path resolves to nothing", ns.resolveFramePath("NoSuchFrame.Health"), None)
+lua.execute('StrayHealth = CreateFrame("StatusBar", "StrayHealth", UIParent)')
+check("  a missing middle part isn't a global of the next part's name (issue #79)",
+      ns.resolveFramePath("MyTargetFrame.Missing.StrayHealth"), None)
 
 
 def type_frame_path(label, text):

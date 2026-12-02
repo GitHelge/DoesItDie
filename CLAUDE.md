@@ -304,7 +304,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
     `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
     were read right.
-  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 166 and
+  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 167 and
     `Display.lua` 117 (2026-12-02; measure by appending `local` lines until `loadstring` in Lua 5.1 fails); features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
     (`lupa.lua51`), so going over fails it.
@@ -330,7 +330,7 @@ Known limitations:
 - Proc DoTs with no cast (Deep Wounds, Ignite, rogue poisons) aren't tracked. Their ticks show up as unmatched
   hits. With "Procs and poisons" on, Deadly Poison, Explosive Trap, Flamestrike's burn and spread Devouring Plague
   are drawn after the marker from their auras (`Procs.lua`), sized from tooltips; two of them on one mob place the
-  second as if the first were still at full size, so its kill icon can show early. Pet DoTs are: the pet's casts come on their own frame (see `onPetCast`).
+  second as if the first were still at full size, so its kill icon can show early. Pet DoTs are: the pet's casts come on their own frame (see `onPetCast`). A pet poison avoided (dodge, parry, miss...) just before or within `OUTCOME_WINDOW` after its cast adds no stack (`lastPetCast`; the pet's own white swings can't be told apart, so a landed one is sometimes dropped, errs low; issue #79).
 - Uneven DoTs need a tick shape in `TICK_SHAPES` (Bane/Curse of Agony: 4 ticks at 0.5x, 4 at 1x, 4 at 1.5x the
   average, confirmed in-game); anything uneven that isn't listed is treated as even.
 - Stacking DoTs (`STACKING_DOTS`: the druid's Lacerate, up to 5; the hunter pet's Scorpid Poison, up to 5, 2 s

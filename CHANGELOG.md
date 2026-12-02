@@ -5,6 +5,9 @@
 - **Warlocks: Wrack no longer makes the kill icon show early** (issue #80). While you channel Wrack, your Corruption, Bane of Agony and Siphon Life tick twice as fast, and the extra ticks made their learned sizes creep up after each fight. Fights with Wrack on their target no longer teach them a size. Wrack's own damage counts toward the marker again (its new tooltip wasn't read). Thanks to zDju for the report and the detailed analysis.
 - **Channels: switching straight from one channel to another** (Drain Soul into Drain Life, say) no longer leaves the first one's remaining damage on the marker until it would have ended. Also from zDju.
 
+- **Hunters: a dodged Scorpid Poison no longer adds a stack.** Your pet's poison that was dodged, parried or missed used to count as one more stack until the poison wore off. Thanks to knockatnight, whose comment review (issue #79) found it.
+- **Custom frame paths** (Advanced tab): a path with a missing middle part no longer picks up an unrelated frame named like its last part.
+
 ## v0.12.0
 
 - **Count crits (off by default):** tick "Count crits" on the Advanced tab to have the estimate include your DoTs' usual crits, so it shows the damage they'll deal on average instead of with no crits at all. It learns how often each spell's ticks crit as you play. Off by default because then the kill icon can show for a target that survives when your ticks don't crit. Thanks to tadiaki14303 for the idea.
