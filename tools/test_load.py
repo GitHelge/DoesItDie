@@ -1843,6 +1843,29 @@ step("4 s later", lambda: [H.update(0.2) for _ in range(20)])
 check("  kept awake while the test runs", drivers_hidden(), 0)
 step("3 s more", lambda: [H.update(0.2) for _ in range(15)])
 check("  asleep after it", drivers_hidden(), 4)
+lua.execute('playerClass = "WARRIOR"; mageKnows = IsPlayerSpell; function IsPlayerSpell(id) return id == 20662 end')
+step("/did exec as a warrior (draws the plate icon)", lambda: (H.fire("SPELLS_CHANGED"),
+                                                              H.fire("NAME_PLATE_UNIT_ADDED", "nameplate1"),
+                                                              G.SlashCmdList.DOESITDIE("exec"), H.update(0.2)))
+check("  plate execute icon shown", plate_exec_icon().window.shown if plate_exec_icon() else None, True)
+step("7 s later", lambda: [H.update(0.2) for _ in range(35)])
+check("  asleep, and the plate icon hidden, not frozen", (drivers_hidden(), plate_exec_icon().window.shown), (4, False))
+lua.execute('playerClass = "MAGE"; IsPlayerSpell = mageKnows')
+H.fire("SPELLS_CHANGED")
+
+
+def party_dots_alive():
+    ns.party.remote.Tester = lua.eval("""{ ["Creature-0-1-2-3-3099-0000B3"] = {
+        { spellID = 172, expiresAt = GetTime() + 4 } } }""")
+    ns.wake()  # as a party message does
+
+
+step("a party member's DoT on a mob, 4 s left", party_dots_alive)
+step("2.4 s later", lambda: [H.update(0.2) for _ in range(12)])
+check("  awake while it runs", drivers_hidden(), 0)
+step("4 s more: it ran out, only its empty-ish entry is left", lambda: [H.update(0.2) for _ in range(20)])
+check("  asleep again", drivers_hidden(), 4)
+ns.party.remote.Tester = None
 
 
 def lua_quote(text):

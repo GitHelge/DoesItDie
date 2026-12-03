@@ -2723,8 +2723,18 @@ function idle.somethingToShow(now)
             if amp.expiresAt > now then return "a damage bonus" end
         end
     end
-    local party = ns.party
-    if party ~= nil and party.remote ~= nil and next(party.remote) ~= nil then return "party DoTs" end
+    -- Party DoTs still running: a sender's table stays (maybe empty) after their mobs are dropped, and expired
+    -- mobs are only dropped when a display looks at them, so check the times themselves.
+    local remote = ns.party and ns.party.remote
+    if remote then
+        for _, mobs in pairs(remote) do
+            for _, dots in pairs(mobs) do
+                for _, d in ipairs(dots) do
+                    if d.expiresAt > now then return "party DoTs" end
+                end
+            end
+        end
+    end
 end
 
 -- After an event: wake the loops when it left something to show.

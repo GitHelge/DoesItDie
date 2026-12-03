@@ -546,6 +546,7 @@ local spareHosts = {} -- the table shownHosts swaps with each pass (no new table
 local function updatePlates()
     local previousHosts = shownHosts
     shownHosts = wipe(spareHosts)
+    spareHosts = previousHosts -- now, so an error below (updatePlates runs under pcall) can't leave both the same table
     if db.execShow and db.execPlates and ability and ns.plateHealthBar then
         local preview = ns.platePreview and ns.platePreview()
         if preview then drawPlateIcon(preview.plate, preview.healthBar, false, false, 1, 1) end
@@ -565,7 +566,13 @@ local function updatePlates()
     for host in pairs(previousHosts) do
         if not shownHosts[host] then plateIcons[host].window:Hide() end
     end
-    spareHosts = previousHosts
+end
+
+-- While the loops sleep (DoesItDie.lua's idle), nothing updates the plate icons: hide them rather than leave them
+-- frozen, since their windows sit on recycled plate frames and could come back on another mob's plate.
+local function hidePlateIcons()
+    for host in pairs(shownHosts) do plateIcons[host].window:Hide() end
+    wipe(shownHosts)
 end
 
 local events = CreateFrame("Frame")
@@ -598,6 +605,7 @@ local sinceUpdate = 0
 -- Its own frame, so the update can stop while there's nothing to show (DoesItDie.lua's idle) and the events go on.
 local driver = CreateFrame("Frame")
 ns.addDriver(driver)
+driver:SetScript("OnHide", hidePlateIcons)
 driver:SetScript("OnUpdate", function(self, elapsed)
     sinceUpdate = sinceUpdate + elapsed
     if sinceUpdate < UPDATE_INTERVAL then return end

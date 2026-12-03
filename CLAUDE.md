@@ -250,7 +250,8 @@ Consequences for the design:
    hidden, which stops `OnUpdate` (`IDLE asleep` in the log); events still arrive. Any event of the main or pet frame
    that leaves something to show (`PLAYER_FOCUS_CHANGED` and `PLAYER_REGEN_DISABLED` registered for it), the options
    preview, a party `M` message with DoTs and every `/did` command (6 s) call `ns.wake` (`IDLE awake`). While asleep,
-   Execute's plate icon isn't updated. Procs and Party keep their own loops (they return at once when off).
+   Execute's plate icons are hidden (its driver's OnHide: frozen ones sat on recycled plate frames). Party DoTs keep
+   the loops awake only while one is still running (by `expiresAt`). Procs and Party keep their own loops (they return at once when off).
    Nameplates and Execute walk `ns.visiblePlates` (from `NAME_PLATE_UNIT_ADDED/REMOVED`, seeded at load and on
    `PLAYER_ENTERING_WORLD`) instead of all 40 tokens; `isObservable` still walks 1..40 (only while DoTs exist). The
    displays' look checks compare each setting's value (`ns.settingsChanged`) instead of building a string per pass.
