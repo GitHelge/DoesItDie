@@ -419,7 +419,7 @@ local APPEARANCE_KEYS = {
     "outlineStyle", "dashLength", "outlineThickness", "outlineColor", "outlineOpacity", "pulseOutline",
     "showLabel", "labelSize", "labelColor", "labelPosition",
 }
-local appliedSignature
+local appliedSignature -- the settings applyAppearance last applied (ns.settingsChanged); nil: apply again
 local skullAnchor -- what the skull is centered on (portrait, else a custom or known target bar, else target frame,
                   -- else screen)
 
@@ -440,11 +440,10 @@ local function healthBarWidth()
 end
 
 local function applyAppearance()
-    local parts = {}
-    for i, key in ipairs(APPEARANCE_KEYS) do parts[i] = tostring(db[key]) end
-    local signature = table.concat(parts, "|") .. "|" .. tostring(fillReversed)
-    if signature == appliedSignature then return end
-    appliedSignature = signature
+    -- Compared value by value, not as a string built every refresh (issue #78: steady garbage while idle).
+    local applied = ns.settingsChanged(appliedSignature, db, APPEARANCE_KEYS, fillReversed)
+    if not applied then return end
+    appliedSignature = applied
 
     -- Skull
     local size = db.skullSize
@@ -1116,6 +1115,8 @@ end
 -- state: { health = 0-100, dots = { { name, school, damage }, ... } } (damage in % of max health), or nil.
 function ns.setPreviewState(state)
     previewState = state
+    ns.previewing = state ~= nil -- keeps the update loops awake (DoesItDie.lua's idle)
+    if state then ns.wake() end
 end
 
 -- What the rest of the addon needs.

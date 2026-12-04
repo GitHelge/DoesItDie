@@ -509,6 +509,7 @@ local function onMessage(prefix, text, chan, sender)
         trace(string.format("PARTY recv from %s: %s", who, text))
     else
         store(who, payload.guid, payload.dots, now)
+        if ns.wake and next(payload.dots) then ns.wake() end -- the update loops may be asleep (DoesItDie.lua's idle)
         local mine = myKey("target")
         trace(string.format("PARTY recv from %s: %s (%s)", who, text,
             mine == payload.guid and "my target" or "not my target: " .. tostring(mine)))

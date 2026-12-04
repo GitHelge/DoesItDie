@@ -215,3 +215,4 @@ driver:SetScript("OnUpdate", function(_, elapsed)
         end
     end
 end)
+ns.addDriver(driver) -- stops while there's nothing to show (DoesItDie.lua's idle)

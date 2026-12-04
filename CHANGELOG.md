@@ -1,10 +1,12 @@
 # DoesItDie
 
-## Unreleased
+## v0.13.0
 
+- **Less CPU when nothing is showing** (issue #78). Out of combat with no target, no focus and none of your DoTs up, DoesItDie now stops its update loops; a target, combat or a cast starts them again at once. Nameplates and the execute icon also only look at the plates on screen, and the marker no longer rebuilds its look 10 times a second. knockatnight measured the addon at a third of all addon time while idle and found all three fixes. One trade-off: while idle, the execute icon beside a low-health mob's nameplate is hidden until you target something or enter combat.
+- **Warlocks: Curse of the Elements counts toward your DoTs.** On Forever it raises all Magic damage the target takes, so while it's on your target the marker includes the bonus on your Shadow, Fire and other spell DoTs, and casting another Curse removes it. Thanks to zDju, who built it.
+- **Party DoTs now show when party members see different IDs for the same mob.** Each copy also shares what its player is targeting, so your party member's DoTs land on the right mob even when the game gives it a different ID on their side. New `/did party` shows whether sharing is working and, if not, why. Thanks to jordo0 and loopuleasa for the reports.
 - **Warlocks: Wrack no longer makes the kill icon show early** (issue #80). While you channel Wrack, your Corruption, Bane of Agony and Siphon Life tick twice as fast, and the extra ticks made their learned sizes creep up after each fight. Fights with Wrack on their target no longer teach them a size. Wrack's own damage counts toward the marker again (its new tooltip wasn't read). Thanks to zDju for the report and the detailed analysis.
 - **Channels: switching straight from one channel to another** (Drain Soul into Drain Life, say) no longer leaves the first one's remaining damage on the marker until it would have ended. Also from zDju.
-
 - **Hunters: a dodged Scorpid Poison no longer adds a stack.** Your pet's poison that was dodged, parried or missed used to count as one more stack until the poison wore off. Thanks to knockatnight, whose comment review (issue #79) found it.
 - **Custom frame paths** (Advanced tab): a path with a missing middle part no longer picks up an unrelated frame named like its last part.
 
