@@ -129,7 +129,7 @@ local GRASP = {
 -- known school around its cast isn't its outcome, and no hit says it landed (it deals no damage); see ampOwnsAvoid.
 local HEMORRHAGE_AFFECTS = { ["Garrote"] = true, ["Rupture"] = true }
 local DAMAGE_AMPLIFIERS = {
-    ["Hemorrhage"] = { bonus = 0.15, duration = 15, affects = HEMORRHAGE_AFFECTS, class = "ROGUE" },
+    ["Hemorrhage"] = { bonus = 0.40, duration = 15, affects = HEMORRHAGE_AFFECTS, class = "ROGUE" },
     -- Forever's Curse of the Elements: "Curses the target for 5 min, reducing Magic resistances by 60 and increasing
     -- Magic damage taken by 8%" (rank 3; Classic's only raised Fire and Frost). Forever has no Curse of Shadows.
     -- By rank, for tooltips the English patterns can't read (foreverchanges.pro; rank 3's ID is the one seen in game);
